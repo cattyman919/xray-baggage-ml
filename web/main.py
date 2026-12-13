@@ -4,6 +4,7 @@ import os
 import tempfile
 import urllib.request
 from collections.abc import Callable
+from itertools import combinations
 from pathlib import Path
 
 import numpy as np
@@ -14,6 +15,7 @@ import streamlit as st
 import streamlit.components.v1 as components
 from PIL import Image
 
+from engines.checkpoints import YOLO11_COCO, YOLOV8_COCO, YOLO_PATHS, resolve_yolo_checkpoint
 from engines.faster_rcnn import (
     MODEL_NAME as FASTER_RCNN_MODEL_NAME,
     MODEL_PATH as FASTER_RCNN_MODEL_PATH,
@@ -23,7 +25,6 @@ from engines.faster_rcnn import (
 from engines.yolo_models import (
     MODEL_NAME as YOLO_MODEL_NAME,
     MODEL_PATH as YOLO_MODEL_PATH,
-    resolve_checkpoint as resolve_yolo_checkpoint,
     run_yolo_inference,
 )
 
@@ -55,18 +56,40 @@ st.markdown(
 
 MODELS = {
     YOLO_MODEL_NAME: {
-        "label": "YOLOv8",
-        "path": resolve_yolo_checkpoint(),
+        "label": "YOLOv8 Large · X-ray",
+        "path": resolve_yolo_checkpoint(YOLO_MODEL_NAME),
+        "color": "#35D6D0",
+        "vocabulary": "Five X-ray classes · IDs 0–4",
         "function": run_yolo_inference,
         "card_key": "guide_yolo",
         "description": "A single-stage model that predicts object classes and bounding boxes in one pass.",
     },
     FASTER_RCNN_MODEL_NAME: {
-        "label": "Faster R-CNN",
+        "label": "Faster R-CNN · X-ray",
+        "color": "#579BFF",
+        "vocabulary": "Five X-ray classes · IDs 1–5",
         "path": resolve_faster_rcnn_checkpoint(),
         "function": run_faster_rcnn_inference,
         "card_key": "guide_faster",
         "description": "A two-stage model with a ResNet-50 FPN backbone that proposes regions before classifying objects.",
+    },
+    YOLO11_COCO: {
+        "label": "YOLO11 Nano · COCO",
+        "path": resolve_yolo_checkpoint(YOLO11_COCO),
+        "color": "#F0AA69",
+        "vocabulary": "80 general-purpose COCO classes",
+        "function": run_yolo_inference,
+        "card_key": "guide_yolo11_coco",
+        "description": "A compact general-purpose detector for experimenting with pretrained weights.",
+    },
+    YOLOV8_COCO: {
+        "label": "YOLOv8 Large · COCO",
+        "path": resolve_yolo_checkpoint(YOLOV8_COCO),
+        "color": "#BA9CF7",
+        "vocabulary": "80 general-purpose COCO classes",
+        "function": run_yolo_inference,
+        "card_key": "guide_yolov8_coco",
+        "description": "The general-purpose starting model used for the project's YOLOv8 X-ray training run.",
     },
 }
 
@@ -643,7 +666,7 @@ def display_inspection():
     st.title("Inspect a baggage scan")
     st.markdown(
         '<p class="intro">Choose or upload an X-ray to locate objects and review '
-        'predictions from YOLOv8 and Faster R-CNN.</p>',
+        'predictions from X-ray models and COCO baselines.</p>',
         unsafe_allow_html=True,
     )
 
@@ -671,6 +694,7 @@ def display_inspection():
                 key="inspection_selected_models_widget",
                 on_change=persist_inspection_models,
                 placeholder="Choose at least one model",
+                help="X-ray models use five project classes. COCO baselines use 80 general-purpose classes.",
                 disabled=not AVAILABLE_MODELS,
             )
             confidence_percent = st.slider(
@@ -721,34 +745,35 @@ def display_inspection():
 def display_model_guide():
     st.title("Detection models")
     st.markdown(
-        '<p class="intro">Both models run on the CPU and detect five object classes.</p>',
+        '<p class="intro">Choose a project-trained X-ray detector or a general-purpose COCO baseline. All models run on the CPU.</p>',
         unsafe_allow_html=True,
     )
     cards = st.columns(2, gap="large")
-    for (name, config), card in zip(MODELS.items(), cards):
-        with card:
+    for index, (name, config) in enumerate(MODELS.items()):
+        if index and index % 2 == 0:
+            cards = st.columns(2, gap="large")
+        with cards[index % 2]:
             with st.container(border=True, key=config["card_key"]):
                 st.subheader(config["label"])
                 st.write(config["description"])
+                st.caption(config["vocabulary"])
                 path = config["path"]
                 if path is None:
                     st.warning("Checkpoint missing")
+                    if name not in MODEL_ASSETS:
+                        st.caption(f"Place the local checkpoint at {YOLO_PATHS[name][0].as_posix()}.")
                 else:
                     st.success("Checkpoint available")
-                    st.caption(f"{path.name} · {path.stat().st_size / (1024 ** 2):.1f} MiB")
+                    st.caption(f"Checkpoint file · {path.name}")
 
-    if len(AVAILABLE_MODELS) < len(MODELS):
-        st.write("Download missing trained checkpoints from the project's release.")
+    if any(name not in AVAILABLE_MODELS for name in MODEL_ASSETS):
+        st.write("Download missing X-ray checkpoints from the project's release.")
         if st.button("Download missing models", type="primary"):
             prepare_missing_checkpoints()
         for name, error in st.session_state.get("checkpoint_errors", {}).items():
             st.error(f"{model_label(name)} download failed. Check the connection and retry.")
             with st.expander(f"{model_label(name)} download details"):
                 st.text(error)
-    st.caption(
-        "Class labels may appear as numeric IDs. YOLOv8 foreground IDs start at 0 "
-        "and Faster R-CNN foreground IDs start at 1."
-    )
     st.button("Open inspection", on_click=go_to, args=("Inspect",))
 
 
@@ -768,7 +793,7 @@ for key, value in {
 previously_available = st.session_state.get("available_models", [])
 selected = st.session_state.get("inspection_selected_models", [])
 st.session_state.inspection_selected_models = [
-    name for name in AVAILABLE_MODELS if name in selected or name not in previously_available
+    name for name in AVAILABLE_MODELS if name in selected or (name in MODEL_ASSETS and name not in previously_available)
 ]
 if previously_available != AVAILABLE_MODELS:
     st.session_state.pop("inspection_selected_models_widget", None)
@@ -818,17 +843,12 @@ elif page == "Compare":
     source_image = st.session_state.active_scan
 
     if not results:
-        st.info("Run an inspection with both models to compare their results here.")
+        st.info("Run an inspection with at least two models to compare their results here.")
         st.button("Open inspection", type="primary", on_click=go_to, args=("Inspect",))
     elif source_image is None:
         st.warning("The source image is not available in the current session. Please run the analysis again.")
     else:
         image_width, image_height = source_image.size
-        model_colors = {
-            YOLO_MODEL_NAME: "#35D6D0",
-            FASTER_RCNN_MODEL_NAME: "#579BFF"
-        }
-
         prepared = {}
         summaries = []
         for model_name, result in results.items():
@@ -846,7 +866,7 @@ elif page == "Compare":
 
         summary_df = pd.DataFrame(summaries)
         color_map = {
-            model_label(name): model_colors[name] for name in results
+            model_label(name): MODELS[name]["color"] for name in results
         }
         all_detections = []
         for model_name, frame in prepared.items():
@@ -859,15 +879,23 @@ elif page == "Compare":
         last_run = st.session_state.get("last_run")
         threshold = f" · {last_run['confidence']:.0%} minimum confidence" if last_run else ""
         st.caption(f"{image_width} × {image_height} pixels{threshold}")
+        comparison_pair = tuple(results)
         if len(results) == 1:
-            st.info("One model returned results. Run both models to view box agreement.")
+            st.info("One model returned results. Run at least two models to view box agreement.")
             st.button("Open inspection", on_click=go_to, args=("Inspect",))
         else:
+            if len(results) > 2:
+                comparison_pair = st.selectbox(
+                    "Pair for predictions and box agreement",
+                    list(combinations(results, 2)),
+                    format_func=lambda pair: " vs. ".join(model_label(name) for name in pair),
+                )
             with st.container(key="comparison_predictions"):
-                with st.expander("View both predictions", expanded=True):
-                    for name, column in zip(results, st.columns(len(results))):
+                with st.expander("View paired predictions", expanded=True):
+                    for name, column in zip(comparison_pair, st.columns(2)):
                         with column:
                             st.markdown(f"**{model_label(name)}**")
+                            st.caption(MODELS[name]["vocabulary"])
                             st.image(results[name]["image"], use_container_width=True)
 
         st.subheader("At a glance")
@@ -1015,7 +1043,7 @@ elif page == "Compare":
         with tab_confidence:
             st.markdown("### Confidence distribution")
             if combined_df.empty:
-                st.info("Neither model returned detections for this image; confidence distributions are unavailable.")
+                st.info("No model returned detections for this image; confidence distributions are unavailable.")
             else:
                 left, right = st.columns(2)
                 with left:
@@ -1253,10 +1281,10 @@ elif page == "Compare":
         # ----------------------------------------------------
         with tab_agreement:
             st.markdown("### Agreement between model predictions")
-            if len(prepared) != 2:
-                st.info("Select and run both models on the same image to calculate box-level agreement.")
+            if len(comparison_pair) != 2:
+                st.info("Run at least two models on the same scan to calculate box-level agreement.")
             else:
-                model_names = list(prepared.keys())
+                model_names = [model_label(name) for name in comparison_pair]
                 frame_a = prepared[model_names[0]]
                 frame_b = prepared[model_names[1]]
                 matches, unmatched = match_model_boxes(frame_a, frame_b, iou_threshold=0.50)
@@ -1275,7 +1303,7 @@ elif page == "Compare":
                 st.write(
                     "Boxes are matched one-to-one using descending Intersection over Union (IoU). "
                     "Agreement coverage = matched pairs / max(number of detections from either model). "
-                    "Class labels are deliberately ignored because the semantic class mapping has not been verified."
+                    "The match uses box coordinates. Models may use different class vocabularies."
                 )
 
                 left, right = st.columns(2)
