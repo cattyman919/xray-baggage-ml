@@ -3,6 +3,7 @@ import logging
 import os
 import tempfile
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -11,7 +12,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 import streamlit.components.v1 as components
-from PIL import Image, ImageOps
+from PIL import Image
 
 from engines.faster_rcnn import (
     MODEL_NAME as FASTER_RCNN_MODEL_NAME,
@@ -26,6 +27,14 @@ from engines.yolo_models import (
     run_yolo_inference,
 )
 
+from scan_images import (
+    DATASET_GROUPS,
+    SCAN_SUFFIXES,
+    decode_scan,
+    list_dataset_scans,
+    open_dataset_scan,
+)
+
 
 st.set_page_config(
     page_title="Baggage X-ray | Scan Workspace",
@@ -34,6 +43,7 @@ st.set_page_config(
 )
 
 PROJECT_DIR = Path(__file__).resolve().parent
+DATASET_ROOT = PROJECT_DIR.parent / "dataset"
 EXAMPLE_OUTPUT = (
     PROJECT_DIR.parent / "training" / "yolo" / "yolo_xray_detection_large"
     / "run_l_model_preds" / "031819_jpg.rf.11ba763183fc9873745e88525fb9358d.jpg"
@@ -406,29 +416,117 @@ def go_to(page_name):
 
 
 def clear_image():
-    st.session_state.uploaded_image = None
-    st.session_state.uploaded_image_name = None
-    st.session_state.upload_error = None
+    st.session_state.active_scan = None
+    st.session_state.scan_name = None
+    st.session_state.scan_error = None
     st.session_state.analysis_results = None
     st.session_state.last_run = None
-    st.session_state.uploader_version += 1
+
+
+def change_image_source():
+    st.session_state.scan_source = st.session_state.scan_source_widget
+    reset_scan_picker()
+
+
+def change_dataset_group():
+    st.session_state.dataset_group = st.session_state.dataset_group_widget
+    reset_scan_picker()
+
+
+def read_scan(source: Callable[[], Image.Image], name: str) -> None:
+    try:
+        st.session_state.active_scan = source()
+        st.session_state.scan_name = name
+    except (OSError, ValueError, Image.DecompressionBombError):
+        logging.exception("Could not open selected baggage scan")
+        st.session_state.scan_error = "This scan could not be opened. Choose another image."
 
 
 def read_upload(uploader_key):
     upload = st.session_state[uploader_key]
-    st.session_state.uploaded_image = None
-    st.session_state.uploaded_image_name = None
-    st.session_state.upload_error = None
-    st.session_state.analysis_results = None
-    st.session_state.last_run = None
-    if upload is None:
-        return
+    clear_image()
+    if upload is not None:
+        read_scan(lambda: decode_scan(upload), upload.name)
+
+
+def select_local_scan(group, filename):
+    clear_image()
+    if filename is not None:
+        read_scan(lambda: open_dataset_scan(DATASET_ROOT, group, filename), filename)
+
+
+def display_scan_picker():
     try:
-        with Image.open(upload) as opened:
-            st.session_state.uploaded_image = ImageOps.exif_transpose(opened).convert("RGB")
-        st.session_state.uploaded_image_name = upload.name
-    except (OSError, ValueError, Image.DecompressionBombError):
-        st.session_state.upload_error = "This file could not be opened as an image. Choose another scan."
+        groups = list_dataset_scans(DATASET_ROOT)
+    except OSError:
+        logging.exception("Could not list local baggage scans")
+        groups = {}
+    if "scan_source" not in st.session_state:
+        st.session_state.scan_source = "Local dataset" if groups else "Upload"
+    st.session_state.setdefault("scan_source_widget", st.session_state.scan_source)
+    source = st.radio(
+        "Image source",
+        ["Local dataset", "Upload"],
+        key="scan_source_widget",
+        horizontal=True,
+        on_change=change_image_source,
+    )
+
+    if not groups:
+        st.info("No local scans found in dataset/. Upload a baggage X-ray to get started.")
+
+    if source == "Upload":
+        # Rehydrate the viewer from session state even if Streamlit removed the uploader.
+        uploader_key = f"xray_upload_{st.session_state.upload_reset_version}"
+        st.file_uploader(
+            "Upload a baggage X-ray",
+            type=sorted(suffix[1:] for suffix in SCAN_SUFFIXES),
+            key=uploader_key,
+            on_change=read_upload,
+            args=(uploader_key,),
+        )
+    elif groups:
+        group = st.session_state.get("dataset_group")
+        if group not in groups:
+            group = next(iter(groups))
+            st.session_state.dataset_group = group
+        if st.session_state.get("dataset_group_widget") not in groups:
+            st.session_state.dataset_group_widget = group
+        group = st.selectbox(
+            "Dataset group",
+            list(groups),
+            format_func=DATASET_GROUPS.__getitem__,
+            key="dataset_group_widget",
+            on_change=change_dataset_group,
+        )
+        local_key = f"local_scan_{st.session_state.scan_picker_version}"
+        current = st.session_state.get("selected_local_scan")
+        if local_key not in st.session_state:
+            st.session_state[local_key] = current if current in groups[group] else None
+        filename = st.selectbox(
+            "Local scan",
+            groups[group],
+            index=None,
+            placeholder="Search or choose a scan",
+            key=local_key,
+        )
+        # A selection can be revisited after going to Compare or Models.
+        if filename != current:
+            select_local_scan(group, filename)
+            st.session_state.selected_local_scan = filename
+        st.caption("HUMS dataset · Choose a file to preview it.")
+
+    if st.session_state.scan_error:
+        st.error(st.session_state.scan_error)
+    if st.session_state.active_scan is not None or st.session_state.scan_error:
+        st.button("Clear scan", on_click=reset_scan_picker)
+
+
+def reset_scan_picker():
+    clear_image()
+    st.session_state.selected_local_scan = None
+    st.session_state.scan_picker_version += 1
+    st.session_state.upload_reset_version += 1
 
 
 def run_inspection(image, selected_models, confidence):
@@ -464,7 +562,7 @@ def display_scan(image, results):
                 st.caption("YOLOv8 evaluation image with a predicted bounding box.")
             else:
                 st.markdown(
-                    '<div class="scan-placeholder">Upload an image to preview it here.</div>',
+                    '<div class="scan-placeholder">Choose a scan to preview it here.</div>',
                     unsafe_allow_html=True,
                 )
         else:
@@ -475,7 +573,7 @@ def display_scan(image, results):
                 tabs[-1].image(image, use_container_width=True)
             else:
                 st.image(image, use_container_width=True)
-            st.text(st.session_state.uploaded_image_name or "Uploaded scan")
+            st.text(st.session_state.scan_name or "Selected scan")
             st.caption(f"{image.width} × {image.height} pixels")
 
 
@@ -544,7 +642,7 @@ def display_inspection():
     st.markdown('<div class="eyebrow">Inspection workspace</div>', unsafe_allow_html=True)
     st.title("Inspect a baggage scan")
     st.markdown(
-        '<p class="intro">Upload an X-ray to locate objects and review '
+        '<p class="intro">Choose or upload an X-ray to locate objects and review '
         'predictions from YOLOv8 and Faster R-CNN.</p>',
         unsafe_allow_html=True,
     )
@@ -553,20 +651,8 @@ def display_inspection():
     with controls:
         with st.container(border=True, key="inspection_controls"):
             st.markdown("### Scan image")
-            uploader_key = f"xray_upload_{st.session_state.uploader_version}"
-            st.file_uploader(
-                "Upload a baggage X-ray",
-                type=["png", "jpg", "jpeg", "bmp"],
-                key=uploader_key,
-                on_change=read_upload,
-                args=(uploader_key,),
-                label_visibility="collapsed",
-            )
-            image = st.session_state.uploaded_image
-            if st.session_state.get("upload_error"):
-                st.error(st.session_state.upload_error)
-            if image is not None:
-                st.button("Clear scan", on_click=clear_image, key="clear_scan")
+            display_scan_picker()
+            image = st.session_state.active_scan
 
             st.divider()
             st.markdown("### Detection settings")
@@ -668,9 +754,11 @@ def display_model_guide():
 
 AVAILABLE_MODELS = [name for name, config in MODELS.items() if config["path"] is not None]
 for key, value in {
-    "uploaded_image": None,
-    "uploaded_image_name": None,
-    "uploader_version": 0,
+    "active_scan": None,
+    "scan_name": None,
+    "scan_error": None,
+    "scan_picker_version": 0,
+    "upload_reset_version": 0,
     "analysis_results": None,
     "inspection_confidence": 25,
 }.items():
@@ -727,7 +815,7 @@ elif page == "Compare":
     st.write("Review detections, confidence scores, and inference times for the same scan.")
 
     results = st.session_state.analysis_results
-    source_image = st.session_state.uploaded_image
+    source_image = st.session_state.active_scan
 
     if not results:
         st.info("Run an inspection with both models to compare their results here.")
