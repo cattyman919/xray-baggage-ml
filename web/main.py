@@ -4,6 +4,7 @@ import os
 import tempfile
 import urllib.request
 from collections.abc import Callable
+from dataclasses import dataclass, replace
 from itertools import combinations
 from math import ceil
 from pathlib import Path
@@ -259,20 +260,6 @@ def match_model_boxes(detections_a, detections_b, iou_threshold=0.50):
     return matches, unmatched
 
 
-def persist_inspection_models():
-    """Keep selected detector names when the Inspection page is not rendered."""
-    st.session_state.inspection_selected_models = list(
-        st.session_state.inspection_selected_models_widget
-    )
-
-
-def persist_inspection_confidence():
-    """Keep the confidence threshold when navigating between pages."""
-    st.session_state.inspection_confidence = int(
-        st.session_state.inspection_confidence_widget
-    )
-
-
 def style_analytics_figure(fig, height=390):
     """Apply the application's dark visual style to Plotly figures."""
     fig.update_layout(
@@ -439,51 +426,69 @@ def go_to(page_name):
     st.session_state.workspace_page = page_name
 
 
-def clear_image():
-    st.session_state.active_scan = None
-    st.session_state.scan_name = None
-    st.session_state.scan_error = None
-    st.session_state.analysis_results = None
-    st.session_state.last_run = None
+@dataclass
+class DetectionRun:
+    models: list[str]
+    confidence: float
+    results: dict[str, dict]
+    errors: dict[str, str]
 
 
-def read_scan(source: Callable[[], Image.Image], name: str) -> None:
+@dataclass
+class ScanWorkspace:
+    image: Image.Image | None = None
+    name: str | None = None
+    local_scan: tuple[str, str] | None = None
+    error: str | None = None
+    upload_version: int = 0
+    models: list[str] | None = None
+    confidence: int = 25
+    run: DetectionRun | None = None
+
+
+def clear_image(workspace: ScanWorkspace) -> None:
+    workspace.image = None
+    workspace.name = None
+    workspace.local_scan = None
+    workspace.error = None
+    workspace.run = None
+
+
+def read_scan(workspace: ScanWorkspace, source: Callable[[], Image.Image], name: str) -> None:
     try:
-        st.session_state.active_scan = source()
-        st.session_state.scan_name = name
+        workspace.image = source()
+        workspace.name = name
     except (OSError, ValueError, Image.DecompressionBombError):
         logging.exception("Could not open selected baggage scan")
-        st.session_state.scan_error = "This scan could not be opened. Choose another image."
+        workspace.error = "This scan could not be opened. Choose another image."
 
 
-def read_upload(uploader_key: str) -> None:
+def read_upload(workspace: ScanWorkspace, uploader_key: str) -> None:
     upload = st.session_state[uploader_key]
-    clear_image()
-    st.session_state.selected_local_scan = None
+    clear_image(workspace)
     if upload is not None:
-        read_scan(lambda: decode_scan(upload), upload.name)
+        read_scan(workspace, lambda: decode_scan(upload), upload.name)
 
 
-def select_local_scan(group: str, filename: str) -> None:
-    reset_scan_picker()
-    read_scan(lambda: open_dataset_scan(DATASET_ROOT, group, filename), filename)
-    if st.session_state.active_scan is not None:
-        st.session_state.selected_local_scan = (group, filename)
+def select_local_scan(workspace: ScanWorkspace, group: str, filename: str) -> None:
+    reset_scan_picker(workspace)
+    read_scan(workspace, lambda: open_dataset_scan(DATASET_ROOT, group, filename), filename)
+    if workspace.image is not None:
+        workspace.local_scan = (group, filename)
 
 
-def reset_scan_picker() -> None:
-    clear_image()
-    st.session_state.selected_local_scan = None
-    st.session_state.upload_reset_version += 1
+def reset_scan_picker(workspace: ScanWorkspace) -> None:
+    clear_image(workspace)
+    workspace.upload_version += 1
 
 
-def save_gallery_filter(key: str) -> None:
+def save_gallery_filter(key: str, page_key: str) -> None:
     st.session_state[key] = st.session_state[f"{key}_widget"]
-    st.session_state.gallery_page = 1
+    st.session_state[page_key] = 1
 
 
-def move_gallery_page(offset: int) -> None:
-    st.session_state.gallery_page += offset
+def move_gallery_page(page_key: str, offset: int) -> None:
+    st.session_state[page_key] += offset
 
 
 @st.cache_data(ttl=60, max_entries=72, show_spinner=False)
@@ -491,7 +496,9 @@ def scan_thumbnail(root: Path, group: str, filename: str) -> bytes:
     return dataset_thumbnail(root, group, filename)
 
 
-def display_scan_card(group: str, filename: str, number: int) -> None:
+def display_scan_card(
+    workspace: ScanWorkspace, scope: str, group: str, filename: str, number: int
+) -> None:
     try:
         thumbnail = scan_thumbnail(DATASET_ROOT, group, filename)
     except (OSError, ValueError, Image.DecompressionBombError):
@@ -504,48 +511,56 @@ def display_scan_card(group: str, filename: str, number: int) -> None:
         else:
             st.caption("Preview unavailable")
         st.caption(filename)
-        selected = st.session_state.selected_local_scan == (group, filename)
+        selected = workspace.local_scan == (group, filename)
         st.button(
-            "Selected" if selected else f"Select scan {number}",
-            key=f"choose_scan_{group}_{filename}",
+            f"Selected: {filename}" if selected else f"Select {filename}",
+            key=f"{scope}_choose_scan_{group}_{filename}",
             on_click=select_local_scan,
-            args=(group, filename),
+            args=(workspace, group, filename),
             disabled=selected or thumbnail is None,
             type="primary" if selected else "secondary",
             width="stretch",
         )
 
 
-def display_scan_gallery(groups: dict[str, tuple[str, ...]]) -> None:
+def display_scan_gallery(workspace: ScanWorkspace, scope: str) -> None:
+    try:
+        groups = list_dataset_scans(DATASET_ROOT)
+    except OSError:
+        logging.exception("Could not list local baggage scans")
+        groups = {}
+
+    group_key = f"{scope}_dataset_group"
+    search_key = f"{scope}_dataset_search"
+    page_key = f"{scope}_gallery_page"
     with st.container(border=True, key="scan_gallery"):
         st.subheader("Local dataset")
-        display_upload_option(bool(groups))
+        display_upload_option(workspace, scope, bool(groups))
         if not groups:
             st.info("No local scans found in dataset/. You can upload a scan to get started.")
             return
 
-        previous_group = st.session_state.get("dataset_group")
-        if previous_group not in groups:
-            st.session_state.dataset_group = next(iter(groups))
-            st.session_state.gallery_page = 1
-        if st.session_state.get("dataset_group_widget") not in groups:
-            st.session_state.dataset_group_widget = st.session_state.dataset_group
-        st.session_state.setdefault("dataset_search_widget", st.session_state.get("dataset_search", ""))
+        if st.session_state.get(group_key) not in groups:
+            st.session_state[group_key] = next(iter(groups))
+            st.session_state[page_key] = 1
+        if st.session_state.get(f"{group_key}_widget") not in groups:
+            st.session_state[f"{group_key}_widget"] = st.session_state[group_key]
+        st.session_state.setdefault(f"{search_key}_widget", st.session_state.get(search_key, ""))
         group_filter, search = st.columns([2, 3])
         group = group_filter.selectbox(
             "Dataset group",
             list(groups),
             format_func=DATASET_GROUPS.__getitem__,
-            key="dataset_group_widget",
+            key=f"{group_key}_widget",
             on_change=save_gallery_filter,
-            args=("dataset_group",),
+            args=(group_key, page_key),
         )
         query = search.text_input(
             "Search filenames",
             placeholder="Enter part of a filename",
-            key="dataset_search_widget",
+            key=f"{search_key}_widget",
             on_change=save_gallery_filter,
-            args=("dataset_search",),
+            args=(search_key, page_key),
         ).strip().casefold()
         filenames = [name for name in groups[group] if query in name.casefold()]
         if not filenames:
@@ -553,22 +568,22 @@ def display_scan_gallery(groups: dict[str, tuple[str, ...]]) -> None:
             return
 
         page_count = ceil(len(filenames) / SCANS_PER_PAGE)
-        page = max(1, min(st.session_state.gallery_page, page_count))
-        st.session_state.gallery_page = page
+        page = max(1, min(st.session_state[page_key], page_count))
+        st.session_state[page_key] = page
         first = (page - 1) * SCANS_PER_PAGE
         visible = filenames[first:first + SCANS_PER_PAGE]
 
         with st.container(key="scan_pagination"):
             previous, progress, next_page = st.columns([1, 2, 1], vertical_alignment="center")
             previous.button(
-                "Previous", on_click=move_gallery_page, args=(-1,),
+                "Previous", on_click=move_gallery_page, args=(page_key, -1),
                 disabled=page == 1, width="stretch",
             )
             progress.caption(
                 f"{first + 1}–{first + len(visible)} of {len(filenames)} scans · Page {page} of {page_count}"
             )
             next_page.button(
-                "Next", on_click=move_gallery_page, args=(1,),
+                "Next", on_click=move_gallery_page, args=(page_key, 1),
                 disabled=page == page_count, width="stretch",
             )
 
@@ -577,25 +592,28 @@ def display_scan_gallery(groups: dict[str, tuple[str, ...]]) -> None:
                 columns = st.columns(4, gap="small")
                 for index, (column, filename) in enumerate(zip(columns, visible[row_start:row_start + 4])):
                     with column:
-                        display_scan_card(group, filename, first + row_start + index + 1)
+                        display_scan_card(workspace, scope, group, filename, first + row_start + index + 1)
 
 
-def display_upload_option(has_local_scans: bool) -> None:
+def display_upload_option(workspace: ScanWorkspace, scope: str, has_local_scans: bool) -> None:
     with st.expander("Upload a scan instead", expanded=not has_local_scans):
-        uploader_key = f"xray_upload_{st.session_state.upload_reset_version}"
+        uploader_key = f"{scope}_xray_upload_{workspace.upload_version}"
         st.file_uploader(
             "Upload a baggage X-ray",
             type=sorted(suffix[1:] for suffix in SCAN_SUFFIXES),
             key=uploader_key,
             on_change=read_upload,
-            args=(uploader_key,),
+            args=(workspace, uploader_key),
         )
 
 
-def run_inspection(image, selected_models, confidence):
+def run_detection(workspace: ScanWorkspace, selected_models: list[str], confidence: float, action: str) -> None:
+    image = workspace.image
+    if image is None:
+        return
     results = {}
     errors = {}
-    with st.status("Running inspection…", expanded=True) as status:
+    with st.status(f"Running {action}…", expanded=True) as status:
         for name in selected_models:
             st.write(f"Running {model_label(name)}…")
             try:
@@ -604,19 +622,16 @@ def run_inspection(image, selected_models, confidence):
                 logging.exception("Inference failed for %s", name)
                 errors[name] = str(error)
         status.update(
-            label="Inspection needs attention" if errors else "Inspection complete",
+            label="Some models could not run" if errors else f"{action.capitalize()} complete",
             state="error" if errors else "complete",
             expanded=False,
         )
-    st.session_state.analysis_results = results
-    st.session_state.last_run = {
-        "models": selected_models,
-        "confidence": confidence,
-        "errors": errors,
-    }
+    workspace.run = DetectionRun(selected_models, confidence, results, errors)
 
 
-def display_scan(image, results):
+def display_scan(workspace: ScanWorkspace) -> None:
+    image = workspace.image
+    results = workspace.run.results if workspace.run else {}
     with st.container(border=True, key="scan_preview"):
         st.markdown("### Scan viewer")
         if image is None:
@@ -632,23 +647,36 @@ def display_scan(image, results):
                 tabs[-1].image(image, use_container_width=True)
             else:
                 st.image(image, use_container_width=True)
-            st.text(st.session_state.scan_name or "Selected scan")
+            st.text(workspace.name or "Selected scan")
             st.caption(f"{image.width} × {image.height} pixels")
 
 
-def display_results(results, last_run):
+def compare_inspection(workspace: ScanWorkspace, run: DetectionRun) -> None:
+    st.session_state.compare_scan = replace(
+        workspace, models=list(run.models), confidence=round(run.confidence * 100)
+    )
+    for key in ("compare_models", "compare_confidence", "compare_dataset_group_widget"):
+        st.session_state.pop(key, None)
+    if workspace.local_scan:
+        st.session_state.compare_dataset_group = workspace.local_scan[0]
+        st.session_state.compare_gallery_page = 1
+    go_to("Compare")
+
+
+def display_results(workspace: ScanWorkspace, last_run: DetectionRun) -> None:
+    results = last_run.results
     with st.container(border=True, key="inspection_results"):
         details, action = st.columns([3, 2], vertical_alignment="center")
         details.subheader("Detection results")
         if len(results) > 1:
             action.button(
                 "Compare model results",
-                on_click=go_to,
-                args=("Compare",),
+                on_click=compare_inspection,
+                args=(workspace, last_run),
                 use_container_width=True,
             )
         if last_run:
-            st.caption(f"Minimum confidence for this run · {last_run['confidence']:.0%}")
+            st.caption(f"Minimum confidence for this run · {last_run.confidence:.0%}")
 
         summary = pd.DataFrame(
             [
@@ -697,7 +725,66 @@ def display_results(results, last_run):
         )
 
 
+def save_detection_setting(workspace: ScanWorkspace, attribute: str, key: str) -> None:
+    setattr(workspace, attribute, st.session_state[key])
+
+
+def display_detection_settings(
+    workspace: ScanWorkspace, scope: str, minimum_models: int
+) -> tuple[list[str], float]:
+    model_key = f"{scope}_models"
+    confidence_key = f"{scope}_confidence"
+    models = workspace.models if workspace.models is not None else list(MODEL_ASSETS)
+    if model_key not in st.session_state or any(name not in AVAILABLE_MODELS for name in st.session_state[model_key]):
+        st.session_state[model_key] = [name for name in models if name in AVAILABLE_MODELS]
+    st.session_state.setdefault(confidence_key, workspace.confidence)
+    selected_models = st.multiselect(
+        "Models to compare" if scope == "compare" else "Detection models",
+        options=AVAILABLE_MODELS,
+        format_func=model_label,
+        key=model_key,
+        on_change=save_detection_setting,
+        args=(workspace, "models", model_key),
+        placeholder=f"Choose at least {minimum_models} {'model' if minimum_models == 1 else 'models'}",
+        help="X-ray models use five project classes. COCO baselines use 80 general-purpose classes.",
+        disabled=not AVAILABLE_MODELS,
+    )
+    confidence = st.slider(
+        "Minimum confidence",
+        min_value=5,
+        max_value=95,
+        step=5,
+        format="%d%%",
+        key=confidence_key,
+        on_change=save_detection_setting,
+        args=(workspace, "confidence", confidence_key),
+        help="Only predictions at or above this score appear in the results.",
+    )
+    return selected_models, confidence / 100
+
+
+def display_run_feedback(
+    run: DetectionRun | None, models: list[str], confidence: float, action: str
+) -> None:
+    if not run:
+        return
+    if set(run.models) != set(models) or run.confidence != confidence:
+        st.info(f"Settings changed. Run {action} again to update these results.")
+    for name, error in run.errors.items():
+        st.error(f"{model_label(name)} could not analyze the scan. Try running it again.")
+        with st.expander(f"{model_label(name)} error details"):
+            st.text(error)
+
+
+def display_scan_feedback(workspace: ScanWorkspace, scope: str) -> None:
+    if workspace.error:
+        st.error(workspace.error)
+    if workspace.image is not None or workspace.error:
+        st.button("Clear scan", key=f"{scope}_clear", on_click=reset_scan_picker, args=(workspace,))
+
+
 def display_inspection():
+    workspace = st.session_state.inspect_scan
     st.markdown('<div class="eyebrow">Inspection workspace</div>', unsafe_allow_html=True)
     st.title("Inspect a baggage scan")
     st.markdown(
@@ -705,86 +792,60 @@ def display_inspection():
         unsafe_allow_html=True,
     )
 
-    try:
-        groups = list_dataset_scans(DATASET_ROOT)
-    except OSError:
-        logging.exception("Could not list local baggage scans")
-        groups = {}
-
     gallery, controls = st.columns([7, 5], gap="large")
     with gallery:
-        display_scan_gallery(groups)
+        display_scan_gallery(workspace, "inspect")
     with controls:
         viewer = st.container()
-        image = st.session_state.active_scan
-        if st.session_state.scan_error:
-            st.error(st.session_state.scan_error)
-        if image is not None or st.session_state.scan_error:
-            st.button("Clear scan", on_click=reset_scan_picker)
-
+        display_scan_feedback(workspace, "inspect")
         with st.container(border=True, key="inspection_controls"):
             st.markdown("### Detection settings")
-            if "inspection_selected_models_widget" not in st.session_state:
-                st.session_state.inspection_selected_models_widget = [
-                    name for name in st.session_state.inspection_selected_models
-                    if name in AVAILABLE_MODELS
-                ]
-            if "inspection_confidence_widget" not in st.session_state:
-                st.session_state.inspection_confidence_widget = st.session_state.inspection_confidence
-
-            selected_models = st.multiselect(
-                "Detection models",
-                options=AVAILABLE_MODELS,
-                format_func=model_label,
-                key="inspection_selected_models_widget",
-                on_change=persist_inspection_models,
-                placeholder="Choose at least one model",
-                help="X-ray models use five project classes. COCO baselines use 80 general-purpose classes.",
-                disabled=not AVAILABLE_MODELS,
-            )
-            confidence_percent = st.slider(
-                "Minimum confidence",
-                min_value=5,
-                max_value=95,
-                step=5,
-                format="%d%%",
-                key="inspection_confidence_widget",
-                on_change=persist_inspection_confidence,
-                help="Only predictions at or above this score appear in the results.",
-            )
-            confidence = confidence_percent / 100
-
+            models, confidence = display_detection_settings(workspace, "inspect", 1)
             if st.button(
                 "Run inspection",
                 type="primary",
-                use_container_width=True,
-                disabled=image is None or not selected_models,
+                width="stretch",
+                disabled=workspace.image is None or not models,
             ):
-                run_inspection(image, selected_models, confidence)
+                run_detection(workspace, models, confidence, "inspection")
 
             if not AVAILABLE_MODELS:
                 st.button("Set up models", on_click=go_to, args=("Models",))
-            elif image is None:
+            elif workspace.image is None:
                 st.caption("Add a scan to enable inspection.")
-            elif not selected_models:
+            elif not models:
                 st.caption("Choose a model to enable inspection.")
-
-    results = st.session_state.analysis_results
-    last_run = st.session_state.get("last_run")
     with viewer:
-        display_scan(image, results)
-    if last_run:
-        if (
-            set(last_run["models"]) != set(selected_models)
-            or last_run["confidence"] != confidence
+        display_scan(workspace)
+    display_run_feedback(workspace.run, models, confidence, "inspection")
+    if workspace.run and workspace.run.results:
+        display_results(workspace, workspace.run)
+
+
+def display_comparison_controls(workspace: ScanWorkspace) -> tuple[list[str], float]:
+    with st.container(border=True, key="comparison_controls"):
+        st.subheader("Comparison settings")
+        models, confidence = display_detection_settings(workspace, "compare", 2)
+        if workspace.name:
+            st.text(workspace.name)
+        display_scan_feedback(workspace, "compare")
+        if st.button(
+            "Run comparison",
+            type="primary",
+            disabled=workspace.image is None or len(models) < 2,
         ):
-            st.info("Settings changed. Run inspection again to apply them to the results.")
-        for name, error in last_run["errors"].items():
-            st.error(f"{model_label(name)} could not analyze the scan. Try running it again.")
-            with st.expander(f"{model_label(name)} error details"):
-                st.text(error)
-    if results:
-        display_results(results, last_run)
+            run_detection(workspace, models, confidence, "comparison")
+
+        if len(AVAILABLE_MODELS) < 2:
+            st.info("Set up at least two models to run a comparison.")
+            st.button("Set up models", on_click=go_to, args=("Models",))
+        elif workspace.image is None:
+            st.caption("Choose a local scan or upload an image to enable comparison.")
+        elif len(models) < 2:
+            st.caption("Choose at least two models to run a comparison.")
+        with st.expander("Choose a scan" if workspace.image is None else "Change scan", expanded=workspace.image is None):
+            display_scan_gallery(workspace, "compare")
+    return models, confidence
 
 
 def display_model_guide():
@@ -823,27 +884,8 @@ def display_model_guide():
 
 
 AVAILABLE_MODELS = [name for name, config in MODELS.items() if config["path"] is not None]
-for key, value in {
-    "active_scan": None,
-    "scan_name": None,
-    "scan_error": None,
-    "selected_local_scan": None,
-    "gallery_page": 1,
-    "upload_reset_version": 0,
-    "analysis_results": None,
-    "inspection_confidence": 25,
-}.items():
-    st.session_state.setdefault(key, value)
-
-# Include newly installed models without restoring explicitly deselected models.
-previously_available = st.session_state.get("available_models", [])
-selected = st.session_state.get("inspection_selected_models", [])
-st.session_state.inspection_selected_models = [
-    name for name in AVAILABLE_MODELS if name in selected or (name in MODEL_ASSETS and name not in previously_available)
-]
-if previously_available != AVAILABLE_MODELS:
-    st.session_state.pop("inspection_selected_models_widget", None)
-st.session_state.available_models = AVAILABLE_MODELS
+st.session_state.setdefault("inspect_scan", ScanWorkspace())
+st.session_state.setdefault("compare_scan", ScanWorkspace())
 
 with st.sidebar:
     st.markdown(
@@ -883,17 +925,15 @@ if page == "Inspect":
 elif page == "Compare":
 
     st.title("Compare model results")
-    st.write("Review detections, confidence scores, and inference times for the same scan.")
+    st.write("Choose a scan and models to compare detections, confidence scores, and inference times.")
 
-    results = st.session_state.analysis_results
-    source_image = st.session_state.active_scan
-
-    if not results:
-        st.info("Run an inspection with at least two models to compare their results here.")
-        st.button("Open inspection", type="primary", on_click=go_to, args=("Inspect",))
-    elif source_image is None:
-        st.warning("The source image is not available in the current session. Please run the analysis again.")
-    else:
+    workspace = st.session_state.compare_scan
+    models, confidence = display_comparison_controls(workspace)
+    source_image = workspace.image
+    last_run = workspace.run
+    display_run_feedback(last_run, models, confidence, "comparison")
+    if source_image is not None and last_run and last_run.results:
+        results = last_run.results
         image_width, image_height = source_image.size
         prepared = {}
         summaries = []
@@ -922,13 +962,11 @@ elif page == "Compare":
                 all_detections.append(model_frame)
         combined_df = pd.concat(all_detections, ignore_index=True) if all_detections else pd.DataFrame()
 
-        last_run = st.session_state.get("last_run")
-        threshold = f" · {last_run['confidence']:.0%} minimum confidence" if last_run else ""
+        threshold = f" · {last_run.confidence:.0%} minimum confidence" if last_run else ""
         st.caption(f"{image_width} × {image_height} pixels{threshold}")
         comparison_pair = tuple(results)
         if len(results) == 1:
-            st.info("One model returned results. Run at least two models to view box agreement.")
-            st.button("Open inspection", on_click=go_to, args=("Inspect",))
+            st.info("One model returned results. Box agreement requires two successful results.")
         else:
             if len(results) > 2:
                 comparison_pair = st.selectbox(

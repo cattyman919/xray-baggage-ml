@@ -94,7 +94,7 @@
     font-size: 1.05rem;
 }
 
-.st-key-inspection_controls, .st-key-scan_preview, .st-key-inspection_results,
+.st-key-inspection_controls, .st-key-comparison_controls, .st-key-scan_preview, .st-key-inspection_results,
 .st-key-guide_yolo, .st-key-guide_faster {
     background: var(--panel);
     border-color: var(--border) !important;
@@ -260,21 +260,24 @@ button:focus-visible, [role="slider"]:focus-visible, label:has(input:focus-visib
     }
 }
 
-/* Extend the native selection button's hit area over its thumbnail and caption. */
+/* Use the thumbnail and caption as the visible face of a native button. */
 [class*="st-key-scan_card_"] {
     position: relative;
 }
 
-[class*="st-key-scan_card_"] :is([data-testid="stElementContainer"]:has(.stButton), .stButton, .stButton button) {
-    position: static;
-}
-
-[class*="st-key-scan_card_"] .stButton button:not(:disabled)::before {
-    content: "";
+[class*="st-key-scan_card_"] [data-testid="stElementContainer"]:has(.stButton) {
     position: absolute;
     inset: 0;
     z-index: 2;
-    cursor: pointer;
+}
+
+[class*="st-key-scan_card_"] :is(.stButton, .stButton button) {
+    width: 100%;
+    height: 100%;
+}
+
+[class*="st-key-scan_card_"] .stButton button {
+    opacity: 0;
 }
 
 [class*="st-key-scan_card_"] [data-testid="stImage"] button {
