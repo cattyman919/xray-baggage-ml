@@ -498,21 +498,22 @@ def display_scan_card(group: str, filename: str, number: int) -> None:
         logging.warning("Could not load scan thumbnail for %s", filename, exc_info=True)
         thumbnail = None
 
-    if thumbnail is not None:
-        st.image(thumbnail, width="stretch")
-    else:
-        st.caption("Preview unavailable")
-    st.caption(filename)
-    selected = st.session_state.selected_local_scan == (group, filename)
-    st.button(
-        "Selected" if selected else f"Select scan {number}",
-        key=f"choose_scan_{group}_{filename}",
-        on_click=select_local_scan,
-        args=(group, filename),
-        disabled=selected or thumbnail is None,
-        type="primary" if selected else "secondary",
-        width="stretch",
-    )
+    with st.container(key=f"scan_card_{group}_{number}"):
+        if thumbnail is not None:
+            st.image(thumbnail, width="stretch")
+        else:
+            st.caption("Preview unavailable")
+        st.caption(filename)
+        selected = st.session_state.selected_local_scan == (group, filename)
+        st.button(
+            "Selected" if selected else f"Select scan {number}",
+            key=f"choose_scan_{group}_{filename}",
+            on_click=select_local_scan,
+            args=(group, filename),
+            disabled=selected or thumbnail is None,
+            type="primary" if selected else "secondary",
+            width="stretch",
+        )
 
 
 def display_scan_gallery(groups: dict[str, tuple[str, ...]]) -> None:
