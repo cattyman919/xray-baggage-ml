@@ -1,5 +1,6 @@
 """Discover and decode baggage scans from the workspace or an upload."""
 
+from io import BytesIO
 from pathlib import Path
 from typing import BinaryIO
 
@@ -59,3 +60,12 @@ def decode_scan(source: Path | BinaryIO) -> Image.Image:
             rgba = image.convert("RGBA")
             image = Image.alpha_composite(Image.new("RGBA", rgba.size, "white"), rgba)
         return image.convert("RGB")
+
+
+def dataset_thumbnail(root: Path, group: str, filename: str) -> bytes:
+    """Encode a small preview without keeping the full-resolution image."""
+    image = open_dataset_scan(root, group, filename)
+    image.thumbnail((280, 180), Image.Resampling.LANCZOS)
+    with BytesIO() as output:
+        image.save(output, format="JPEG", quality=85)
+        return output.getvalue()

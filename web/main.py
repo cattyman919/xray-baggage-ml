@@ -5,6 +5,7 @@ import tempfile
 import urllib.request
 from collections.abc import Callable
 from itertools import combinations
+from math import ceil
 from pathlib import Path
 
 import numpy as np
@@ -31,6 +32,7 @@ from engines.yolo_models import (
 from scan_images import (
     DATASET_GROUPS,
     SCAN_SUFFIXES,
+    dataset_thumbnail,
     decode_scan,
     list_dataset_scans,
     open_dataset_scan,
@@ -47,10 +49,7 @@ st.set_page_config(
 
 PROJECT_DIR = Path(__file__).resolve().parent
 DATASET_ROOT = PROJECT_DIR.parent / "dataset"
-EXAMPLE_OUTPUT = (
-    PROJECT_DIR.parent / "training" / "yolo" / "yolo_xray_detection_large"
-    / "run_l_model_preds" / "031819_jpg.rf.11ba763183fc9873745e88525fb9358d.jpg"
-)
+SCANS_PER_PAGE = 12
 st.markdown(
     f"<style>{(PROJECT_DIR / 'workspace.css').read_text()}</style>",
     unsafe_allow_html=True,
@@ -448,16 +447,6 @@ def clear_image():
     st.session_state.last_run = None
 
 
-def change_image_source():
-    st.session_state.scan_source = st.session_state.scan_source_widget
-    reset_scan_picker()
-
-
-def change_dataset_group():
-    st.session_state.dataset_group = st.session_state.dataset_group_widget
-    reset_scan_picker()
-
-
 def read_scan(source: Callable[[], Image.Image], name: str) -> None:
     try:
         st.session_state.active_scan = source()
@@ -467,41 +456,131 @@ def read_scan(source: Callable[[], Image.Image], name: str) -> None:
         st.session_state.scan_error = "This scan could not be opened. Choose another image."
 
 
-def read_upload(uploader_key):
+def read_upload(uploader_key: str) -> None:
     upload = st.session_state[uploader_key]
     clear_image()
+    st.session_state.selected_local_scan = None
     if upload is not None:
         read_scan(lambda: decode_scan(upload), upload.name)
 
 
-def select_local_scan(group, filename):
+def select_local_scan(group: str, filename: str) -> None:
+    reset_scan_picker()
+    read_scan(lambda: open_dataset_scan(DATASET_ROOT, group, filename), filename)
+    if st.session_state.active_scan is not None:
+        st.session_state.selected_local_scan = (group, filename)
+
+
+def reset_scan_picker() -> None:
     clear_image()
-    if filename is not None:
-        read_scan(lambda: open_dataset_scan(DATASET_ROOT, group, filename), filename)
+    st.session_state.selected_local_scan = None
+    st.session_state.upload_reset_version += 1
 
 
-def display_scan_picker():
+def save_gallery_filter(key: str) -> None:
+    st.session_state[key] = st.session_state[f"{key}_widget"]
+    st.session_state.gallery_page = 1
+
+
+def move_gallery_page(offset: int) -> None:
+    st.session_state.gallery_page += offset
+
+
+@st.cache_data(ttl=60, max_entries=72, show_spinner=False)
+def scan_thumbnail(root: Path, group: str, filename: str) -> bytes:
+    return dataset_thumbnail(root, group, filename)
+
+
+def display_scan_card(group: str, filename: str, number: int) -> None:
     try:
-        groups = list_dataset_scans(DATASET_ROOT)
-    except OSError:
-        logging.exception("Could not list local baggage scans")
-        groups = {}
-    if "scan_source" not in st.session_state:
-        st.session_state.scan_source = "Local dataset" if groups else "Upload"
-    st.session_state.setdefault("scan_source_widget", st.session_state.scan_source)
-    source = st.radio(
-        "Image source",
-        ["Local dataset", "Upload"],
-        key="scan_source_widget",
-        horizontal=True,
-        on_change=change_image_source,
+        thumbnail = scan_thumbnail(DATASET_ROOT, group, filename)
+    except (OSError, ValueError, Image.DecompressionBombError):
+        logging.warning("Could not load scan thumbnail for %s", filename, exc_info=True)
+        thumbnail = None
+
+    if thumbnail is not None:
+        st.image(thumbnail, width="stretch")
+    else:
+        st.caption("Preview unavailable")
+    st.caption(filename)
+    selected = st.session_state.selected_local_scan == (group, filename)
+    st.button(
+        "Selected" if selected else f"Select scan {number}",
+        key=f"choose_scan_{group}_{filename}",
+        on_click=select_local_scan,
+        args=(group, filename),
+        disabled=selected or thumbnail is None,
+        type="primary" if selected else "secondary",
+        width="stretch",
     )
 
-    if not groups:
-        st.info("No local scans found in dataset/. Upload a baggage X-ray to get started.")
 
-    if source == "Upload":
-        # Rehydrate the viewer from session state even if Streamlit removed the uploader.
+def display_scan_gallery(groups: dict[str, tuple[str, ...]]) -> None:
+    with st.container(border=True, key="scan_gallery"):
+        st.subheader("Local dataset")
+        display_upload_option(bool(groups))
+        if not groups:
+            st.info("No local scans found in dataset/. You can upload a scan to get started.")
+            return
+
+        previous_group = st.session_state.get("dataset_group")
+        if previous_group not in groups:
+            st.session_state.dataset_group = next(iter(groups))
+            st.session_state.gallery_page = 1
+        if st.session_state.get("dataset_group_widget") not in groups:
+            st.session_state.dataset_group_widget = st.session_state.dataset_group
+        st.session_state.setdefault("dataset_search_widget", st.session_state.get("dataset_search", ""))
+        group_filter, search = st.columns([2, 3])
+        group = group_filter.selectbox(
+            "Dataset group",
+            list(groups),
+            format_func=DATASET_GROUPS.__getitem__,
+            key="dataset_group_widget",
+            on_change=save_gallery_filter,
+            args=("dataset_group",),
+        )
+        query = search.text_input(
+            "Search filenames",
+            placeholder="Enter part of a filename",
+            key="dataset_search_widget",
+            on_change=save_gallery_filter,
+            args=("dataset_search",),
+        ).strip().casefold()
+        filenames = [name for name in groups[group] if query in name.casefold()]
+        if not filenames:
+            st.info("No scans match your search in this group.")
+            return
+
+        page_count = ceil(len(filenames) / SCANS_PER_PAGE)
+        page = max(1, min(st.session_state.gallery_page, page_count))
+        st.session_state.gallery_page = page
+        first = (page - 1) * SCANS_PER_PAGE
+        visible = filenames[first:first + SCANS_PER_PAGE]
+
+        with st.container(key="scan_pagination"):
+            previous, progress, next_page = st.columns([1, 2, 1], vertical_alignment="center")
+            previous.button(
+                "Previous", on_click=move_gallery_page, args=(-1,),
+                disabled=page == 1, width="stretch",
+            )
+            progress.caption(
+                f"{first + 1}–{first + len(visible)} of {len(filenames)} scans · Page {page} of {page_count}"
+            )
+            next_page.button(
+                "Next", on_click=move_gallery_page, args=(1,),
+                disabled=page == page_count, width="stretch",
+            )
+
+        with st.container(key="scan_thumbnail_grid"):
+            for row_start in range(0, len(visible), 4):
+                columns = st.columns(4, gap="small")
+                for index, (column, filename) in enumerate(zip(columns, visible[row_start:row_start + 4])):
+                    with column:
+                        display_scan_card(group, filename, first + row_start + index + 1)
+
+
+def display_upload_option(has_local_scans: bool) -> None:
+    with st.expander("Upload a scan instead", expanded=not has_local_scans):
         uploader_key = f"xray_upload_{st.session_state.upload_reset_version}"
         st.file_uploader(
             "Upload a baggage X-ray",
@@ -510,48 +589,6 @@ def display_scan_picker():
             on_change=read_upload,
             args=(uploader_key,),
         )
-    elif groups:
-        group = st.session_state.get("dataset_group")
-        if group not in groups:
-            group = next(iter(groups))
-            st.session_state.dataset_group = group
-        if st.session_state.get("dataset_group_widget") not in groups:
-            st.session_state.dataset_group_widget = group
-        group = st.selectbox(
-            "Dataset group",
-            list(groups),
-            format_func=DATASET_GROUPS.__getitem__,
-            key="dataset_group_widget",
-            on_change=change_dataset_group,
-        )
-        local_key = f"local_scan_{st.session_state.scan_picker_version}"
-        current = st.session_state.get("selected_local_scan")
-        if local_key not in st.session_state:
-            st.session_state[local_key] = current if current in groups[group] else None
-        filename = st.selectbox(
-            "Local scan",
-            groups[group],
-            index=None,
-            placeholder="Search or choose a scan",
-            key=local_key,
-        )
-        # A selection can be revisited after going to Compare or Models.
-        if filename != current:
-            select_local_scan(group, filename)
-            st.session_state.selected_local_scan = filename
-        st.caption("HUMS dataset · Choose a file to preview it.")
-
-    if st.session_state.scan_error:
-        st.error(st.session_state.scan_error)
-    if st.session_state.active_scan is not None or st.session_state.scan_error:
-        st.button("Clear scan", on_click=reset_scan_picker)
-
-
-def reset_scan_picker():
-    clear_image()
-    st.session_state.selected_local_scan = None
-    st.session_state.scan_picker_version += 1
-    st.session_state.upload_reset_version += 1
 
 
 def run_inspection(image, selected_models, confidence):
@@ -580,16 +617,12 @@ def run_inspection(image, selected_models, confidence):
 
 def display_scan(image, results):
     with st.container(border=True, key="scan_preview"):
-        st.markdown("### Scan viewer" if image is not None else "### Example output")
+        st.markdown("### Scan viewer")
         if image is None:
-            if EXAMPLE_OUTPUT.is_file():
-                st.image(str(EXAMPLE_OUTPUT), use_container_width=True)
-                st.caption("YOLOv8 evaluation image with a predicted bounding box.")
-            else:
-                st.markdown(
-                    '<div class="scan-placeholder">Choose a scan to preview it here.</div>',
-                    unsafe_allow_html=True,
-                )
+            st.markdown(
+                '<div class="scan-placeholder">Select a scan to see it here.</div>',
+                unsafe_allow_html=True,
+            )
         else:
             if results:
                 tabs = st.tabs([*(model_label(name) for name in results), "Original"])
@@ -667,19 +700,28 @@ def display_inspection():
     st.markdown('<div class="eyebrow">Inspection workspace</div>', unsafe_allow_html=True)
     st.title("Inspect a baggage scan")
     st.markdown(
-        '<p class="intro">Choose or upload an X-ray to locate objects and review '
-        'predictions from X-ray models and COCO baselines.</p>',
+        '<p class="intro">Browse local HUMS scans and choose one to inspect.</p>',
         unsafe_allow_html=True,
     )
 
-    controls, viewer = st.columns([5, 7], gap="large")
-    with controls:
-        with st.container(border=True, key="inspection_controls"):
-            st.markdown("### Scan image")
-            display_scan_picker()
-            image = st.session_state.active_scan
+    try:
+        groups = list_dataset_scans(DATASET_ROOT)
+    except OSError:
+        logging.exception("Could not list local baggage scans")
+        groups = {}
 
-            st.divider()
+    gallery, controls = st.columns([7, 5], gap="large")
+    with gallery:
+        display_scan_gallery(groups)
+    with controls:
+        viewer = st.container()
+        image = st.session_state.active_scan
+        if st.session_state.scan_error:
+            st.error(st.session_state.scan_error)
+        if image is not None or st.session_state.scan_error:
+            st.button("Clear scan", on_click=reset_scan_picker)
+
+        with st.container(border=True, key="inspection_controls"):
             st.markdown("### Detection settings")
             if "inspection_selected_models_widget" not in st.session_state:
                 st.session_state.inspection_selected_models_widget = [
@@ -784,7 +826,8 @@ for key, value in {
     "active_scan": None,
     "scan_name": None,
     "scan_error": None,
-    "scan_picker_version": 0,
+    "selected_local_scan": None,
+    "gallery_page": 1,
     "upload_reset_version": 0,
     "analysis_results": None,
     "inspection_confidence": 25,
