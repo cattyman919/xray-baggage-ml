@@ -463,18 +463,22 @@ def read_scan(workspace: ScanWorkspace, source: Callable[[], Image.Image], name:
         workspace.error = "This scan could not be opened. Choose another image."
 
 
-def read_upload(workspace: ScanWorkspace, uploader_key: str) -> None:
+def read_upload(workspace: ScanWorkspace, scope: str, uploader_key: str) -> None:
     upload = st.session_state[uploader_key]
     clear_image(workspace)
     if upload is not None:
         read_scan(workspace, lambda: decode_scan(upload), upload.name)
+        if scope == "inspect" and workspace.image is not None:
+            st.session_state.inspect_scroll_target = "detection-settings"
 
 
-def select_local_scan(workspace: ScanWorkspace, group: str, filename: str) -> None:
+def select_local_scan(workspace: ScanWorkspace, scope: str, group: str, filename: str) -> None:
     reset_scan_picker(workspace)
     read_scan(workspace, lambda: open_dataset_scan(DATASET_ROOT, group, filename), filename)
     if workspace.image is not None:
         workspace.local_scan = (group, filename)
+        if scope == "inspect":
+            st.session_state.inspect_scroll_target = "detection-settings"
 
 
 def reset_scan_picker(workspace: ScanWorkspace) -> None:
@@ -516,7 +520,7 @@ def display_scan_card(
             f"Selected: {filename}" if selected else f"Select {filename}",
             key=f"{scope}_choose_scan_{group}_{filename}",
             on_click=select_local_scan,
-            args=(workspace, group, filename),
+            args=(workspace, scope, group, filename),
             disabled=selected or thumbnail is None,
             type="primary" if selected else "secondary",
             width="stretch",
@@ -588,11 +592,9 @@ def display_scan_gallery(workspace: ScanWorkspace, scope: str) -> None:
             )
 
         with st.container(key="scan_thumbnail_grid"):
-            for row_start in range(0, len(visible), 4):
-                columns = st.columns(4, gap="small")
-                for index, (column, filename) in enumerate(zip(columns, visible[row_start:row_start + 4])):
-                    with column:
-                        display_scan_card(workspace, scope, group, filename, first + row_start + index + 1)
+            for index, (column, filename) in enumerate(zip(st.columns(len(visible), gap="small"), visible)):
+                with column:
+                    display_scan_card(workspace, scope, group, filename, first + index + 1)
 
 
 def display_upload_option(workspace: ScanWorkspace, scope: str, has_local_scans: bool) -> None:
@@ -603,7 +605,7 @@ def display_upload_option(workspace: ScanWorkspace, scope: str, has_local_scans:
             type=sorted(suffix[1:] for suffix in SCAN_SUFFIXES),
             key=uploader_key,
             on_change=read_upload,
-            args=(workspace, uploader_key),
+            args=(workspace, scope, uploader_key),
         )
 
 
@@ -631,24 +633,43 @@ def run_detection(workspace: ScanWorkspace, selected_models: list[str], confiden
 
 def display_scan(workspace: ScanWorkspace) -> None:
     image = workspace.image
+    if image is None:
+        return
+
     results = workspace.run.results if workspace.run else {}
     with st.container(border=True, key="scan_preview"):
-        st.markdown("### Scan viewer")
-        if image is None:
-            st.markdown(
-                '<div class="scan-placeholder">Select a scan to see it here.</div>',
-                unsafe_allow_html=True,
-            )
+        title, navigation = st.columns([4, 1], vertical_alignment="center")
+        with title:
+            st.subheader("Scan viewer")
+            st.text(f"{workspace.name or 'Selected scan'} · {image.width} × {image.height} px")
+        navigation.markdown("[Back to local dataset](#local-dataset)")
+        if results:
+            # Open a result with visible detections when any model found objects.
+            model_order = sorted(results, key=lambda name: results[name]["count"] == 0)
+            tabs = st.tabs([*(model_label(name) for name in model_order), "Original"])
+            for tab, name in zip(tabs[:-1], model_order):
+                tab.image(results[name]["image"], width="stretch", output_format="PNG")
+            tabs[-1].image(image, width="stretch", output_format="PNG")
         else:
-            if results:
-                tabs = st.tabs([*(model_label(name) for name in results), "Original"])
-                for tab, result in zip(tabs[:-1], results.values()):
-                    tab.image(result["image"], use_container_width=True)
-                tabs[-1].image(image, use_container_width=True)
-            else:
-                st.image(image, use_container_width=True)
-            st.text(workspace.name or "Selected scan")
-            st.caption(f"{image.width} × {image.height} pixels")
+            st.image(image, width="stretch", output_format="PNG")
+
+
+def scroll_inspection_to_requested_section() -> None:
+    target = st.session_state.pop("inspect_scroll_target", None)
+    if target not in {"detection-settings", "scan-viewer"}:
+        return
+
+    components.html(
+        f"""
+        <script>
+        requestAnimationFrame(() => requestAnimationFrame(() => {{
+            window.parent.document.getElementById("{target}")?.scrollIntoView({{block: "start"}});
+        }}));
+        </script>
+        """,
+        height=0,
+        width=0,
+    )
 
 
 def compare_inspection(workspace: ScanWorkspace, run: DetectionRun) -> None:
@@ -735,12 +756,10 @@ def display_detection_settings(
     model_key = f"{scope}_models"
     confidence_key = f"{scope}_confidence"
     models = workspace.models if workspace.models is not None else list(MODEL_ASSETS)
-    if model_key not in st.session_state or any(name not in AVAILABLE_MODELS for name in st.session_state[model_key]):
-        st.session_state[model_key] = [name for name in models if name in AVAILABLE_MODELS]
-    st.session_state.setdefault(confidence_key, workspace.confidence)
     selected_models = st.multiselect(
         "Models to compare" if scope == "compare" else "Detection models",
         options=AVAILABLE_MODELS,
+        default=[name for name in models if name in AVAILABLE_MODELS],
         format_func=model_label,
         key=model_key,
         on_change=save_detection_setting,
@@ -753,6 +772,7 @@ def display_detection_settings(
         "Minimum confidence",
         min_value=5,
         max_value=95,
+        value=workspace.confidence,
         step=5,
         format="%d%%",
         key=confidence_key,
@@ -792,15 +812,13 @@ def display_inspection():
         unsafe_allow_html=True,
     )
 
-    gallery, controls = st.columns([7, 5], gap="large")
-    with gallery:
-        display_scan_gallery(workspace, "inspect")
-    with controls:
-        viewer = st.container()
-        display_scan_feedback(workspace, "inspect")
-        with st.container(border=True, key="inspection_controls"):
-            st.markdown("### Detection settings")
+    display_scan_gallery(workspace, "inspect")
+    with st.container(border=True, key="inspection_controls"):
+        st.subheader("Detection settings")
+        settings, actions = st.columns([3, 1], gap="large", vertical_alignment="center")
+        with settings:
             models, confidence = display_detection_settings(workspace, "inspect", 1)
+        with actions:
             if st.button(
                 "Run inspection",
                 type="primary",
@@ -808,18 +826,22 @@ def display_inspection():
                 disabled=workspace.image is None or not models,
             ):
                 run_detection(workspace, models, confidence, "inspection")
+                if workspace.run and workspace.run.results:
+                    st.session_state.inspect_scroll_target = "scan-viewer"
+            display_scan_feedback(workspace, "inspect")
 
-            if not AVAILABLE_MODELS:
-                st.button("Set up models", on_click=go_to, args=("Models",))
-            elif workspace.image is None:
-                st.caption("Add a scan to enable inspection.")
-            elif not models:
-                st.caption("Choose a model to enable inspection.")
-    with viewer:
-        display_scan(workspace)
+        if not AVAILABLE_MODELS:
+            st.button("Set up models", on_click=go_to, args=("Models",))
+        elif workspace.image is None:
+            st.caption("Select a thumbnail to enable inspection.")
+        elif not models:
+            st.caption("Choose a model to enable inspection.")
+
     display_run_feedback(workspace.run, models, confidence, "inspection")
+    display_scan(workspace)
     if workspace.run and workspace.run.results:
         display_results(workspace, workspace.run)
+    scroll_inspection_to_requested_section()
 
 
 def display_comparison_controls(workspace: ScanWorkspace) -> tuple[list[str], float]:
