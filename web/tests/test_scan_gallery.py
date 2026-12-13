@@ -39,17 +39,17 @@ class ScanGalleryTests(unittest.TestCase):
             self.assertEqual([call.args[2] for call in thumbnail.call_args_list], list(filenames[:12]))
             full_scan.assert_not_called()
 
-            next(button for button in app.button if button.label == "Select scan 1").click().run()
-            self.assertEqual(app.session_state["scan_name"], filenames[0])
+            next(button for button in app.button if button.label == f"Select {filenames[0]}").click().run()
+            self.assertEqual(app.session_state["inspect_scan"].name, filenames[0])
             full_scan.assert_called_once()
 
             next(button for button in app.button if button.label == "Next").click().run()
             self.assertFalse(app.exception)
             self.assertEqual([call.args[2] for call in thumbnail.call_args_list], list(filenames[:24]))
-            self.assertEqual(app.session_state["scan_name"], filenames[0])
+            self.assertEqual(app.session_state["inspect_scan"].name, filenames[0])
             full_scan.assert_called_once()
 
             app.text_input[0].set_value("25").run()
             self.assertTrue(next(button for button in app.button if button.label == "Next").disabled)
             self.assertEqual(thumbnail.call_args.args[2], filenames[-1])
-            self.assertEqual(app.session_state["gallery_page"], 1)
+            self.assertEqual(app.session_state["inspect_gallery_page"], 1)

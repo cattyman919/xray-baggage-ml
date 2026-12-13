@@ -35,7 +35,8 @@ class ModelOptionsTests(unittest.TestCase):
                 "image": scan, "count": 0, "inference_time": 0.01, "detections": detections,
             }),
         ):
-            app.session_state["active_scan"] = scan
+            app.run()
+            app.session_state["inspect_scan"].image = scan
             app.run()
             self.assertFalse(app.exception)
             picker = app.multiselect[0]
@@ -43,5 +44,5 @@ class ModelOptionsTests(unittest.TestCase):
             self.assertEqual(len(picker.value), 2)
             next(button for button in app.button if button.label == "Run inspection").click().run()
             self.assertFalse(app.exception)
-            self.assertEqual(list(app.session_state["analysis_results"]), [PROJECT_YOLO])
+            self.assertEqual(list(app.session_state["inspect_scan"].run.results), [PROJECT_YOLO])
             self.assertTrue(any("Faster R-CNN" in message.value for message in app.error))
