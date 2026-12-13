@@ -8,10 +8,9 @@ import streamlit as st
 from PIL import Image
 from ultralytics import YOLO
 
-from .checkpoints import PROJECT_YOLO, REPOSITORY, YOLO_PATHS, resolve_yolo_checkpoint
+from .checkpoints import PROJECT_YOLO, YOLO_CHECKPOINT, resolve_yolo_checkpoint
 
 MODEL_NAME = PROJECT_YOLO
-MODEL_PATH = REPOSITORY / YOLO_PATHS[PROJECT_YOLO][0]
 
 
 @st.cache_resource
@@ -24,9 +23,11 @@ def run_yolo_inference(
     image: Image.Image,
     confidence: float = 0.25,
 ):
-    checkpoint_path = resolve_yolo_checkpoint(model_name)
+    if model_name != MODEL_NAME:
+        raise ValueError(f"Unknown YOLO model: {model_name}")
+    checkpoint_path = resolve_yolo_checkpoint()
     if checkpoint_path is None:
-        raise FileNotFoundError(f"Checkpoint missing for {model_name}")
+        raise FileNotFoundError(f"YOLOv8 Large checkpoint missing at {YOLO_CHECKPOINT}")
     model, prediction_lock = load_yolo_model(checkpoint_path)
 
     with prediction_lock:

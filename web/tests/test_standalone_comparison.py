@@ -33,6 +33,7 @@ class StandaloneComparisonTests(unittest.TestCase):
             app.session_state["workspace_page"] = "Compare"
             app.run()
             self.assertFalse(app.exception)
+            self.assertEqual(len(app.multiselect), 0)
             self.assertTrue(next(button for button in app.button if button.label == "Run comparison").disabled)
 
             next(button for button in app.button if button.label == "Select compare-scan.jpg").click().run()

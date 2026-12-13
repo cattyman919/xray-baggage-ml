@@ -7,22 +7,26 @@ import pandas as pd
 from PIL import Image
 from streamlit.testing.v1 import AppTest
 
-from engines.checkpoints import PROJECT_YOLO, YOLO11_COCO, YOLOV8_COCO, YOLO_PATHS, resolve_yolo_checkpoint
+from engines.checkpoints import PROJECT_YOLO, YOLO_CHECKPOINT, resolve_yolo_checkpoint
 
 
 class ModelOptionsTests(unittest.TestCase):
-    def test_yolo_checkpoint_resolution_uses_each_variant_and_prefers_release(self):
+    def test_yolo_uses_only_the_renamed_trained_checkpoint(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)
-            for name in (PROJECT_YOLO, YOLO11_COCO, YOLOV8_COCO):
-                self.assertIsNone(resolve_yolo_checkpoint(name, root))
-                for candidate in reversed(YOLO_PATHS[name]):
-                    path = root / candidate
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    path.write_bytes(b"checkpoint")
-                    self.assertEqual(resolve_yolo_checkpoint(name, root), path.resolve())
+            old_path = root / "web" / "models" / "yolov8_xray_best.pt"
+            old_path.parent.mkdir(parents=True)
+            old_path.write_bytes(b"old checkpoint")
+            self.assertIsNone(resolve_yolo_checkpoint(root))
 
-    def test_partial_failure_keeps_successful_results_and_baselines_opt_in(self):
+            path = root / YOLO_CHECKPOINT
+            path.parent.mkdir()
+            path.touch()
+            self.assertIsNone(resolve_yolo_checkpoint(root))
+            path.write_bytes(b"project checkpoint")
+            self.assertEqual(resolve_yolo_checkpoint(root), path.resolve())
+
+    def test_partial_failure_keeps_successful_results_with_only_two_models(self):
         app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "main.py"))
         scan = Image.new("RGB", (16, 16))
         detections = pd.DataFrame(columns=["Class", "Confidence", "X1", "Y1", "X2", "Y2"])
@@ -40,7 +44,7 @@ class ModelOptionsTests(unittest.TestCase):
             app.run()
             self.assertFalse(app.exception)
             picker = app.multiselect[0]
-            self.assertEqual(len(picker.options), 4)
+            self.assertEqual(picker.options, ["YOLOv8 Large · X-ray", "Faster R-CNN · X-ray"])
             self.assertEqual(len(picker.value), 2)
             next(button for button in app.button if button.label == "Run inspection").click().run()
             self.assertFalse(app.exception)

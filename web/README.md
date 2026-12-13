@@ -1,6 +1,6 @@
 # Baggage X-ray Scan Workspace
 
-A local Streamlit app for inspecting baggage X-ray images with two X-ray-trained detectors and two general-purpose COCO baselines. All models run on the CPU.
+A local Streamlit app for inspecting baggage X-ray images with the X-ray-trained YOLOv8 Large and Faster R-CNN detectors. All models run on the CPU.
 
 ## Run locally
 
@@ -21,7 +21,7 @@ On Windows, use `python -m venv .venv` and activate it in PowerShell with `.venv
 1. In **Inspect**, browse the local HUMS gallery 12 thumbnails at a time. Filter by dataset group or filename and click a thumbnail to open the scan and jump to the viewer. Local browsing includes RGB, pseudocolor, and 16-bit high- and low-energy images. Use **Upload a scan instead** for a PNG, JPEG, BMP, or TIFF from outside the dataset.
 2. Choose detection models and set the minimum confidence. The two X-ray detectors are selected by default when available. Select **Run inspection**.
 3. Review the annotated predictions and original scan in the full-width viewer. Use the image’s fullscreen control to inspect a small box more closely. The results table shows detection counts, inference times, and individual predictions. Download detections as a CSV.
-4. Open **Compare** to pick a scan and two or more models, then run the comparison directly. You can also open Compare from an inspection’s results to reuse that run. When more than two models succeed, choose a pair for the side-by-side predictions and box overlap.
+4. Open **Compare** to pick a scan and run YOLOv8 Large and Faster R-CNN side by side. You can also open Compare from an inspection’s results to reuse that run.
 
 Open **Training** to browse saved configuration, metrics, plots, and sample predictions for the X-ray models. The historic experiments use their original splits. The local HUMS dataset is an inspection input.
 
@@ -29,15 +29,11 @@ Confidence scores describe model predictions, and the app is intended for resear
 
 ## Model checkpoints
 
-The app prefers release checkpoints in `web/models/`. If those files are absent, it looks for the local trained artifacts listed below.
+| Detector | Checkpoint |
+| --- | --- |
+| YOLOv8 Large · X-ray | `models/yolov8-large.pt` |
+| Faster R-CNN · X-ray | `web/models/fasterrcnn_xray_baggage.pth` or `models/faster-rcnn.pth` |
 
-| Detector | Release checkpoint in `web/models/` | Repository fallback |
-| --- | --- | --- |
-| YOLOv8 Large · X-ray | `yolov8_xray_best.pt` | `training/yolo/yolo_xray_detection_large/run_l_model/weights/best.pt` |
-| Faster R-CNN · X-ray | `fasterrcnn_xray_baggage.pth` | `models/faster-rcnn.pth` |
-
-For an opt-in COCO baseline, put `yolo11n.pt` or `yolov8l.pt` in the repository-root `models/` directory.
-
-If an X-ray checkpoint is missing, open **Models** and select **Download missing models**. The app fetches the missing files from the project's GitHub release, verifies their SHA-256 checksums, and stores them in `web/models/`.
+If Faster R-CNN is missing, open **Models** and select **Download Faster R-CNN checkpoint**. The app verifies the SHA-256 checksum before storing the release file in `web/models/`.
 
 The repository keeps datasets and model weights outside Git. A local dataset can be placed in `dataset/` at the repository root.
