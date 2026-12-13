@@ -20,13 +20,15 @@ NUM_CLASSES = 6  # 5 object classes + background
 DEVICE = torch.device("cpu")
 
 
-@st.cache_resource
-def load_faster_rcnn_model():
-    if not MODEL_PATH.exists():
-        raise FileNotFoundError(
-            f"Faster R-CNN checkpoint not found: {MODEL_PATH}"
-        )
+def resolve_checkpoint():
+    for path in (MODEL_PATH, PROJECT_DIR.parent / "models" / "faster-rcnn.pth"):
+        if path.is_file() and path.stat().st_size > 0:
+            return path
+    return None
 
+
+@st.cache_resource
+def load_faster_rcnn_model(checkpoint_path):
     # Create the architecture without downloading pretrained weights.
     model = fasterrcnn_resnet50_fpn(
         weights=None,
@@ -36,7 +38,7 @@ def load_faster_rcnn_model():
 
     # Load the existing trained checkpoint.
     checkpoint = torch.load(
-        MODEL_PATH,
+        checkpoint_path,
         map_location=DEVICE,
         weights_only=True
     )
@@ -56,7 +58,10 @@ def run_faster_rcnn_inference(
     if model_name != MODEL_NAME:
         raise ValueError(f"Unknown model: {model_name}")
 
-    model = load_faster_rcnn_model()
+    checkpoint_path = resolve_checkpoint()
+    if checkpoint_path is None:
+        raise FileNotFoundError(f"Faster R-CNN checkpoint missing: {MODEL_PATH}")
+    model = load_faster_rcnn_model(checkpoint_path)
 
     image_rgb = image.convert("RGB")
     image_tensor = to_tensor(image_rgb).to(DEVICE)

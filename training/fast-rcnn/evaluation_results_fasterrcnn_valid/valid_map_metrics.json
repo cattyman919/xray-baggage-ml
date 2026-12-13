@@ -1,0 +1,23 @@
+{
+    "map": 0.3286,
+    "map_50": 0.8106,
+    "map_75": 0.1696,
+    "map_small": 0.2457,
+    "map_medium": 0.3506,
+    "map_large": -1.0,
+    "mar_1": 0.436,
+    "mar_10": 0.4617,
+    "mar_100": 0.4617,
+    "mar_small": 0.357,
+    "mar_medium": 0.4878,
+    "mar_large": -1.0,
+    "map_per_class": -1.0,
+    "mar_100_per_class": -1.0,
+    "classes": [
+        1,
+        2,
+        3,
+        4,
+        5
+    ]
+}

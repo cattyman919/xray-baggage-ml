@@ -11,17 +11,23 @@ from ultralytics import YOLO
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 MODEL_PATH = PROJECT_DIR / "models" / "yolov8_xray_best.pt"
 
+TRAINING_CHECKPOINT_PATH = (
+    PROJECT_DIR.parent / "training" / "yolo" / "yolo_xray_detection_large"
+    / "run_l_model" / "weights" / "best.pt"
+)
 MODEL_NAME = "YOLOv8 X-ray (Best)"
 
 
-@st.cache_resource
-def load_yolo_model():
-    if not MODEL_PATH.exists():
-        raise FileNotFoundError(
-            f"Model file not found: {MODEL_PATH}"
-        )
+def resolve_checkpoint():
+    for path in (MODEL_PATH, TRAINING_CHECKPOINT_PATH):
+        if path.is_file() and path.stat().st_size > 0:
+            return path
+    return None
 
-    return YOLO(str(MODEL_PATH))
+
+@st.cache_resource
+def load_yolo_model(checkpoint_path):
+    return YOLO(str(checkpoint_path))
 
 
 def run_yolo_inference(
@@ -32,7 +38,10 @@ def run_yolo_inference(
     if model_name != MODEL_NAME:
         raise ValueError(f"Unknown model: {model_name}")
 
-    model = load_yolo_model()
+    checkpoint_path = resolve_checkpoint()
+    if checkpoint_path is None:
+        raise FileNotFoundError(f"YOLOv8 checkpoint missing: {MODEL_PATH}")
+    model = load_yolo_model(checkpoint_path)
 
     start_time = time.perf_counter()
 

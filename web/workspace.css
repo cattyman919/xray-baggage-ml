@@ -1,0 +1,197 @@
+:root {
+    --canvas: #0d151c;
+    --panel: #141f28;
+    --sunken: #0a1117;
+    --border: #2b3d48;
+    --text: #eff6f8;
+    --muted: #a9bbc6;
+    --accent: #71e3ca;
+}
+
+.stApp {
+    color: var(--text);
+    background: radial-gradient(ellipse at 61% 0%, #162831 0%, var(--canvas) 54%);
+}
+
+[data-testid="stHeader"] {
+    background: transparent;
+}
+
+[data-testid="stMainBlockContainer"], .main .block-container {
+    max-width: 1410px;
+    padding: 2.35rem clamp(1.1rem, 3.5vw, 3.75rem) 4rem;
+}
+
+[data-testid="stSidebar"] {
+    background: #101a22;
+    border-right: 1px solid var(--border);
+}
+
+.brand {
+    padding: 0.3rem 0 1.25rem;
+    border-bottom: 1px solid var(--border);
+}
+
+.brand strong {
+    display: block;
+    font-size: 1.25rem;
+    color: var(--text);
+    letter-spacing: -0.035em;
+}
+
+.brand span, .eyebrow {
+    color: var(--accent);
+    font-family: ui-monospace, monospace;
+    font-size: 0.73rem;
+    font-weight: 600;
+    letter-spacing: 0.11em;
+    text-transform: uppercase;
+}
+
+[data-testid="stSidebar"] [role="radiogroup"] {
+    gap: 0.3rem;
+}
+
+[data-testid="stSidebar"] [role="radiogroup"] label {
+    min-height: 2.55rem;
+    padding: 0.35rem 0.65rem;
+    border: 1px solid transparent;
+    border-radius: 0.5rem;
+}
+
+[data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked) {
+    border-color: #355552;
+    background: #1a3436;
+}
+
+[data-testid="stSidebar"] [role="radiogroup"] label:hover {
+    background: #22343e;
+}
+
+[data-testid="stMain"] h1, .main h1 {
+    font-size: clamp(2.35rem, 4.25vw, 4rem);
+    line-height: 1.05;
+    letter-spacing: -0.055em;
+    padding: 0.12em 0 0.19em;
+}
+
+.stMarkdown h2 {
+    letter-spacing: -0.035em;
+}
+
+.stMarkdown h3 {
+    padding: 0;
+    font-size: 1.25rem;
+    letter-spacing: -0.02em;
+}
+
+.intro, [data-testid="stCaptionContainer"] p {
+    color: var(--muted);
+}
+
+.intro {
+    margin-bottom: 0.8rem;
+    font-size: 1.05rem;
+}
+
+.st-key-inspection_controls, .st-key-scan_preview, .st-key-inspection_results,
+.st-key-guide_yolo, .st-key-guide_faster {
+    background: var(--panel);
+    border-color: var(--border) !important;
+    border-radius: 1rem !important;
+    padding: clamp(0.9rem, 2vw, 1.45rem) !important;
+}
+
+.st-key-inspection_controls .stMarkdown h3:has(#detection-settings) {
+    margin-top: 0.2rem;
+}
+
+[data-testid="stFileUploaderDropzone"] {
+    background: #0e1a22;
+    border: 1px dashed #4c716f;
+    padding: 1rem 0.8rem;
+    border-radius: 0.65rem;
+}
+
+[data-testid="stMultiSelect"] :is([data-tag], [data-baseweb="tag"]) {
+    background: #234943;
+}
+
+button[kind="primary"] {
+    font-weight: 700;
+}
+
+button[kind="primary"]:enabled {
+    background: var(--accent);
+    color: #102522;
+    border-color: var(--accent);
+}
+
+button[kind="primary"]:enabled:hover {
+    background: #a0f1df;
+    border-color: #a0f1df;
+    color: #102522;
+}
+
+button:focus-visible, [role="slider"]:focus-visible, label:has(input:focus-visible) {
+    outline: 2px solid var(--accent) !important;
+    outline-offset: 2px;
+}
+
+.st-key-scan_preview [data-testid="stImage"] img {
+    width: 100%;
+    max-height: 480px;
+    object-fit: contain;
+    background: var(--sunken);
+    border-radius: 0.6rem;
+    border: 1px solid var(--border);
+}
+
+.scan-placeholder {
+    display: grid;
+    place-items: center;
+    min-height: 19rem;
+    padding: 1rem;
+    text-align: center;
+    color: var(--muted);
+    background: var(--sunken);
+    border: 1px dashed var(--border);
+    border-radius: 0.6rem;
+}
+
+[data-testid="stMetric"] {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 0.65rem;
+    padding: 0.75rem 0.9rem;
+}
+
+[data-testid="stMetricValue"] {
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.035em;
+}
+
+[data-testid="stTabs"] [role="tablist"] {
+    overflow-x: auto;
+}
+
+@media (max-width: 700px) {
+    [data-testid="stMainBlockContainer"], .main .block-container {
+        padding-top: 3.3rem;
+    }
+    .scan-placeholder {
+        min-height: 13rem;
+    }
+}
+
+.st-key-comparison_predictions [data-testid="stImage"] img {
+    width: 100%;
+    max-height: 360px;
+    object-fit: contain;
+    background: var(--sunken);
+    border-radius: 0.6rem;
+}
+
+[data-testid="stElementContainer"]:has(iframe[title="streamlit.components.v1.html"]) {
+    display: none;
+}
