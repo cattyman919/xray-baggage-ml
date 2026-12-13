@@ -102,10 +102,6 @@
     padding: clamp(0.9rem, 2vw, 1.45rem) !important;
 }
 
-.st-key-inspection_controls .stMarkdown h3:has(#detection-settings) {
-    margin-top: 0.2rem;
-}
-
 [data-testid="stFileUploaderDropzone"] {
     background: #0e1a22;
     border: 1px dashed #4c716f;
@@ -140,23 +136,15 @@ button:focus-visible, [role="slider"]:focus-visible, label:has(input:focus-visib
 
 .st-key-scan_preview [data-testid="stImage"] img {
     width: 100%;
-    max-height: 480px;
+    max-height: min(940px, max(14rem, calc(100dvh - 15rem)));
     object-fit: contain;
     background: var(--sunken);
     border-radius: 0.6rem;
     border: 1px solid var(--border);
 }
 
-.scan-placeholder {
-    display: grid;
-    place-items: center;
-    min-height: 19rem;
-    padding: 1rem;
-    text-align: center;
-    color: var(--muted);
-    background: var(--sunken);
-    border: 1px dashed var(--border);
-    border-radius: 0.6rem;
+#detection-settings, #scan-viewer, #local-dataset {
+    scroll-margin-top: 3.6rem;
 }
 
 [data-testid="stMetric"] {
@@ -178,9 +166,6 @@ button:focus-visible, [role="slider"]:focus-visible, label:has(input:focus-visib
 @media (max-width: 700px) {
     [data-testid="stMainBlockContainer"], .main .block-container {
         padding-top: 3.3rem;
-    }
-    .scan-placeholder {
-        min-height: 13rem;
     }
 }
 
@@ -219,19 +204,30 @@ button:focus-visible, [role="slider"]:focus-visible, label:has(input:focus-visib
     white-space: nowrap;
 }
 
-.st-key-scan_thumbnail_grid [data-testid="stColumn"] {
-    min-width: 0;
+.st-key-scan_thumbnail_grid {
+    container-type: inline-size;
 }
 
-@media (max-width: 1050px) {
-    .st-key-scan_thumbnail_grid [data-testid="stHorizontalBlock"] {
-        flex-wrap: wrap;
-    }
+.st-key-scan_thumbnail_grid [data-testid="stHorizontalBlock"] {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 0.8rem;
+}
 
-    .st-key-scan_thumbnail_grid [data-testid="stColumn"] {
-        flex: 1 0 43%;
-        width: 43%;
-        max-width: 49%;
+.st-key-scan_thumbnail_grid [data-testid="stColumn"] {
+    min-width: 0;
+    width: 100%;
+}
+
+@container (max-width: 790px) {
+    .st-key-scan_thumbnail_grid [data-testid="stHorizontalBlock"] {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+}
+
+@container (max-width: 490px) {
+    .st-key-scan_thumbnail_grid [data-testid="stHorizontalBlock"] {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 }
 
