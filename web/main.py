@@ -478,7 +478,7 @@ def select_local_scan(workspace: ScanWorkspace, scope: str, group: str, filename
     if workspace.image is not None:
         workspace.local_scan = (group, filename)
         if scope == "inspect":
-            st.session_state.inspect_scroll_target = "detection-settings"
+            st.session_state.inspect_scroll_target = "scan-viewer"
 
 
 def reset_scan_picker(workspace: ScanWorkspace) -> None:
