@@ -259,3 +259,29 @@ button:focus-visible, [role="slider"]:focus-visible, label:has(input:focus-visib
         width: auto;
     }
 }
+
+/* Extend the native selection button's hit area over its thumbnail and caption. */
+[class*="st-key-scan_card_"] {
+    position: relative;
+}
+
+[class*="st-key-scan_card_"] :is([data-testid="stElementContainer"]:has(.stButton), .stButton, .stButton button) {
+    position: static;
+}
+
+[class*="st-key-scan_card_"] .stButton button:not(:disabled)::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    cursor: pointer;
+}
+
+[class*="st-key-scan_card_"] [data-testid="stImage"] button {
+    display: none;
+}
+
+[class*="st-key-scan_card_"]:has(.stButton button:not(:disabled):is(:hover, :focus-visible)) img,
+[class*="st-key-scan_card_"]:has(.stButton button[kind="primary"]) img {
+    border-color: var(--accent);
+}
