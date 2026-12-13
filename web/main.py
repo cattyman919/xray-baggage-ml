@@ -36,6 +36,8 @@ from scan_images import (
     open_dataset_scan,
 )
 
+from training_page import display_training
+
 
 st.set_page_config(
     page_title="Baggage X-ray | Scan Workspace",
@@ -804,7 +806,7 @@ with st.sidebar:
         '<div class="brand"><span>Baggage X-ray</span><strong>Scan workspace</strong></div>',
         unsafe_allow_html=True,
     )
-    page = st.radio("Workspace", ["Inspect", "Compare", "Models"], key="workspace_page")
+    page = st.radio("Workspace", ["Inspect", "Compare", "Models", "Training"], key="workspace_page")
     st.divider()
     st.markdown("**Model availability**")
     st.caption(
@@ -1386,3 +1388,7 @@ elif page == "Compare":
 
 elif page == "Models":
     display_model_guide()
+
+
+elif page == "Training":
+    display_training()
