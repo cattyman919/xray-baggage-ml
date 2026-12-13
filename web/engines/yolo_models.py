@@ -1,63 +1,44 @@
 
-from pathlib import Path
 import time
+from pathlib import Path
+from threading import Lock
 
 import pandas as pd
 import streamlit as st
 from PIL import Image
 from ultralytics import YOLO
 
+from .checkpoints import PROJECT_YOLO, REPOSITORY, YOLO_PATHS, resolve_yolo_checkpoint
 
-PROJECT_DIR = Path(__file__).resolve().parent.parent
-MODEL_PATH = PROJECT_DIR / "models" / "yolov8_xray_best.pt"
-
-TRAINING_CHECKPOINT_PATH = (
-    PROJECT_DIR.parent / "training" / "yolo" / "yolo_xray_detection_large"
-    / "run_l_model" / "weights" / "best.pt"
-)
-MODEL_NAME = "YOLOv8 X-ray (Best)"
-
-
-def resolve_checkpoint():
-    for path in (MODEL_PATH, TRAINING_CHECKPOINT_PATH):
-        if path.is_file() and path.stat().st_size > 0:
-            return path
-    return None
+MODEL_NAME = PROJECT_YOLO
+MODEL_PATH = REPOSITORY / YOLO_PATHS[PROJECT_YOLO][0]
 
 
 @st.cache_resource
-def load_yolo_model(checkpoint_path):
-    return YOLO(str(checkpoint_path))
+def load_yolo_model(checkpoint_path: Path) -> tuple[YOLO, Lock]:
+    return YOLO(str(checkpoint_path)), Lock()
 
 
 def run_yolo_inference(
     model_name: str,
     image: Image.Image,
-    confidence: float = 0.25
+    confidence: float = 0.25,
 ):
-    if model_name != MODEL_NAME:
-        raise ValueError(f"Unknown model: {model_name}")
-
-    checkpoint_path = resolve_checkpoint()
+    checkpoint_path = resolve_yolo_checkpoint(model_name)
     if checkpoint_path is None:
-        raise FileNotFoundError(f"YOLOv8 checkpoint missing: {MODEL_PATH}")
-    model = load_yolo_model(checkpoint_path)
+        raise FileNotFoundError(f"Checkpoint missing for {model_name}")
+    model, prediction_lock = load_yolo_model(checkpoint_path)
 
-    start_time = time.perf_counter()
-
-    results = model.predict(
-        source=image.convert("RGB"),
-        conf=confidence,
-        device="cpu",
-        verbose=False
-    )
-
-    inference_time = time.perf_counter() - start_time
-
-    result = results[0]
-
-    annotated_image = result.plot()
-    annotated_image = annotated_image[:, :, ::-1].copy()
+    with prediction_lock:
+        start_time = time.perf_counter()
+        result = model.predict(
+            source=image.convert("RGB"),
+            conf=confidence,
+            device="cpu",
+            verbose=False,
+        )[0]
+        inference_time = time.perf_counter() - start_time
+        annotated_image = result.plot()[:, :, ::-1].copy()
 
     detections = []
 
