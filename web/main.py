@@ -5,7 +5,6 @@ import tempfile
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from itertools import combinations
 from math import ceil
 from pathlib import Path
 
@@ -17,7 +16,7 @@ import streamlit as st
 import streamlit.components.v1 as components
 from PIL import Image
 
-from engines.checkpoints import YOLO11_COCO, YOLOV8_COCO, YOLO_PATHS, resolve_yolo_checkpoint
+from engines.checkpoints import YOLO_CHECKPOINT, resolve_yolo_checkpoint
 from engines.faster_rcnn import (
     MODEL_NAME as FASTER_RCNN_MODEL_NAME,
     MODEL_PATH as FASTER_RCNN_MODEL_PATH,
@@ -26,7 +25,6 @@ from engines.faster_rcnn import (
 )
 from engines.yolo_models import (
     MODEL_NAME as YOLO_MODEL_NAME,
-    MODEL_PATH as YOLO_MODEL_PATH,
     run_yolo_inference,
 )
 
@@ -59,7 +57,7 @@ st.markdown(
 MODELS = {
     YOLO_MODEL_NAME: {
         "label": "YOLOv8 Large · X-ray",
-        "path": resolve_yolo_checkpoint(YOLO_MODEL_NAME),
+        "path": resolve_yolo_checkpoint(),
         "color": "#35D6D0",
         "vocabulary": "Five X-ray classes · IDs 0–4",
         "function": run_yolo_inference,
@@ -74,24 +72,6 @@ MODELS = {
         "function": run_faster_rcnn_inference,
         "card_key": "guide_faster",
         "description": "A two-stage model with a ResNet-50 FPN backbone that proposes regions before classifying objects.",
-    },
-    YOLO11_COCO: {
-        "label": "YOLO11 Nano · COCO",
-        "path": resolve_yolo_checkpoint(YOLO11_COCO),
-        "color": "#F0AA69",
-        "vocabulary": "80 general-purpose COCO classes",
-        "function": run_yolo_inference,
-        "card_key": "guide_yolo11_coco",
-        "description": "A compact general-purpose detector for experimenting with pretrained weights.",
-    },
-    YOLOV8_COCO: {
-        "label": "YOLOv8 Large · COCO",
-        "path": resolve_yolo_checkpoint(YOLOV8_COCO),
-        "color": "#BA9CF7",
-        "vocabulary": "80 general-purpose COCO classes",
-        "function": run_yolo_inference,
-        "card_key": "guide_yolov8_coco",
-        "description": "The general-purpose starting model used for the project's YOLOv8 X-ray training run.",
     },
 }
 
@@ -309,17 +289,10 @@ MODEL_RELEASE_BASE_URL = (
     f"{MODEL_RELEASE_TAG}"
 )
 
-MODEL_ASSETS = {
-    YOLO_MODEL_NAME: {
-        "path": YOLO_MODEL_PATH,
-        "url": f"{MODEL_RELEASE_BASE_URL}/yolov8_xray_best.pt",
-        "sha256": "3677308017d090ee76a7cfb62e997f43b23e1d81b9857fc491aa1a76f8941983",
-    },
-    FASTER_RCNN_MODEL_NAME: {
-        "path": FASTER_RCNN_MODEL_PATH,
-        "url": f"{MODEL_RELEASE_BASE_URL}/fasterrcnn_xray_baggage.pth",
-        "sha256": "3573de244cf41db3adeb7511aa7ca749b4ecc66dd62ce27a7da2df9f7382ed1e",
-    },
+FASTER_RCNN_ASSET = {
+    "path": FASTER_RCNN_MODEL_PATH,
+    "url": f"{MODEL_RELEASE_BASE_URL}/fasterrcnn_xray_baggage.pth",
+    "sha256": "3573de244cf41db3adeb7511aa7ca749b4ecc66dd62ce27a7da2df9f7382ed1e",
 }
 
 
@@ -396,25 +369,22 @@ def download_checkpoint(asset, progress_bar=None):
 
 
 
-def prepare_missing_checkpoints():
-    errors = {}
-    with st.status("Downloading model checkpoints…", expanded=True) as status:
-        for name, asset in MODEL_ASSETS.items():
-            if MODELS[name]["path"] is not None:
-                continue
-            st.write(model_label(name))
-            progress = st.progress(0.0)
-            try:
-                download_checkpoint(asset, progress)
-            except Exception as error:
-                errors[name] = str(error)
-            finally:
-                progress.empty()
+def prepare_faster_rcnn_checkpoint() -> None:
+    error_message = None
+    with st.status("Downloading the Faster R-CNN checkpoint…", expanded=True) as status:
+        progress = st.progress(0.0)
+        try:
+            download_checkpoint(FASTER_RCNN_ASSET, progress)
+        except Exception as error:
+            error_message = str(error)
+        finally:
+            progress.empty()
         status.update(
-            label="Download incomplete" if errors else "Model checkpoints ready",
-            state="error" if errors else "complete",
+            label="Download failed" if error_message else "Faster R-CNN checkpoint ready",
+            state="error" if error_message else "complete",
+            expanded=False,
         )
-    st.session_state.checkpoint_errors = errors
+    st.session_state.faster_checkpoint_error = error_message
     st.rerun()
 
 
@@ -676,7 +646,7 @@ def compare_inspection(workspace: ScanWorkspace, run: DetectionRun) -> None:
     st.session_state.compare_scan = replace(
         workspace, models=list(run.models), confidence=round(run.confidence * 100)
     )
-    for key in ("compare_models", "compare_confidence", "compare_dataset_group_widget"):
+    for key in ("compare_confidence", "compare_dataset_group_widget"):
         st.session_state.pop(key, None)
     if workspace.local_scan:
         st.session_state.compare_dataset_group = workspace.local_scan[0]
@@ -750,24 +720,8 @@ def save_detection_setting(workspace: ScanWorkspace, attribute: str, key: str) -
     setattr(workspace, attribute, st.session_state[key])
 
 
-def display_detection_settings(
-    workspace: ScanWorkspace, scope: str, minimum_models: int
-) -> tuple[list[str], float]:
-    model_key = f"{scope}_models"
-    confidence_key = f"{scope}_confidence"
-    models = workspace.models if workspace.models is not None else list(MODEL_ASSETS)
-    selected_models = st.multiselect(
-        "Models to compare" if scope == "compare" else "Detection models",
-        options=AVAILABLE_MODELS,
-        default=[name for name in models if name in AVAILABLE_MODELS],
-        format_func=model_label,
-        key=model_key,
-        on_change=save_detection_setting,
-        args=(workspace, "models", model_key),
-        placeholder=f"Choose at least {minimum_models} {'model' if minimum_models == 1 else 'models'}",
-        help="X-ray models use five project classes. COCO baselines use 80 general-purpose classes.",
-        disabled=not AVAILABLE_MODELS,
-    )
+def display_confidence_setting(workspace: ScanWorkspace, scope: str) -> float:
+    key = f"{scope}_confidence"
     confidence = st.slider(
         "Minimum confidence",
         min_value=5,
@@ -775,12 +729,28 @@ def display_detection_settings(
         value=workspace.confidence,
         step=5,
         format="%d%%",
-        key=confidence_key,
+        key=key,
         on_change=save_detection_setting,
-        args=(workspace, "confidence", confidence_key),
+        args=(workspace, "confidence", key),
         help="Only predictions at or above this score appear in the results.",
     )
-    return selected_models, confidence / 100
+    return confidence / 100
+
+
+def display_inspection_models(workspace: ScanWorkspace) -> list[str]:
+    key = "inspect_models"
+    models = workspace.models if workspace.models is not None else list(MODELS)
+    return st.multiselect(
+        "Detection models",
+        options=AVAILABLE_MODELS,
+        default=[name for name in models if name in AVAILABLE_MODELS],
+        format_func=model_label,
+        key=key,
+        on_change=save_detection_setting,
+        args=(workspace, "models", key),
+        placeholder="Choose at least one model",
+        disabled=not AVAILABLE_MODELS,
+    )
 
 
 def display_run_feedback(
@@ -817,7 +787,8 @@ def display_inspection():
         st.subheader("Detection settings")
         settings, actions = st.columns([3, 1], gap="large", vertical_alignment="center")
         with settings:
-            models, confidence = display_detection_settings(workspace, "inspect", 1)
+            models = display_inspection_models(workspace)
+            confidence = display_confidence_setting(workspace, "inspect")
         with actions:
             if st.button(
                 "Run inspection",
@@ -847,24 +818,24 @@ def display_inspection():
 def display_comparison_controls(workspace: ScanWorkspace) -> tuple[list[str], float]:
     with st.container(border=True, key="comparison_controls"):
         st.subheader("Comparison settings")
-        models, confidence = display_detection_settings(workspace, "compare", 2)
+        models = list(MODELS)
+        st.caption("YOLOv8 Large and Faster R-CNN run on the same scan.")
+        confidence = display_confidence_setting(workspace, "compare")
         if workspace.name:
             st.text(workspace.name)
         display_scan_feedback(workspace, "compare")
         if st.button(
             "Run comparison",
             type="primary",
-            disabled=workspace.image is None or len(models) < 2,
+            disabled=workspace.image is None or len(AVAILABLE_MODELS) < len(models),
         ):
             run_detection(workspace, models, confidence, "comparison")
 
-        if len(AVAILABLE_MODELS) < 2:
-            st.info("Set up at least two models to run a comparison.")
+        if len(AVAILABLE_MODELS) < len(models):
+            st.info("Both model checkpoints are required to run a comparison.")
             st.button("Set up models", on_click=go_to, args=("Models",))
         elif workspace.image is None:
             st.caption("Choose a local scan or upload an image to enable comparison.")
-        elif len(models) < 2:
-            st.caption("Choose at least two models to run a comparison.")
         with st.expander("Choose a scan" if workspace.image is None else "Change scan", expanded=workspace.image is None):
             display_scan_gallery(workspace, "compare")
     return models, confidence
@@ -873,14 +844,12 @@ def display_comparison_controls(workspace: ScanWorkspace) -> tuple[list[str], fl
 def display_model_guide():
     st.title("Detection models")
     st.markdown(
-        '<p class="intro">Choose a project-trained X-ray detector or a general-purpose COCO baseline. All models run on the CPU.</p>',
+        '<p class="intro">YOLOv8 Large and Faster R-CNN were trained on baggage X-rays and run on the CPU.</p>',
         unsafe_allow_html=True,
     )
     cards = st.columns(2, gap="large")
-    for index, (name, config) in enumerate(MODELS.items()):
-        if index and index % 2 == 0:
-            cards = st.columns(2, gap="large")
-        with cards[index % 2]:
+    for card, (name, config) in zip(cards, MODELS.items()):
+        with card:
             with st.container(border=True, key=config["card_key"]):
                 st.subheader(config["label"])
                 st.write(config["description"])
@@ -888,26 +857,29 @@ def display_model_guide():
                 path = config["path"]
                 if path is None:
                     st.warning("Checkpoint missing")
-                    if name not in MODEL_ASSETS:
-                        st.caption(f"Place the local checkpoint at {YOLO_PATHS[name][0].as_posix()}.")
+                    if name == YOLO_MODEL_NAME:
+                        st.caption(f"Place the trained YOLOv8 checkpoint at {YOLO_CHECKPOINT.as_posix()}.")
                 else:
                     st.success("Checkpoint available")
                     st.caption(f"Checkpoint file · {path.name}")
 
-    if any(name not in AVAILABLE_MODELS for name in MODEL_ASSETS):
-        st.write("Download missing X-ray checkpoints from the project's release.")
-        if st.button("Download missing models", type="primary"):
-            prepare_missing_checkpoints()
-        for name, error in st.session_state.get("checkpoint_errors", {}).items():
-            st.error(f"{model_label(name)} download failed. Check the connection and retry.")
-            with st.expander(f"{model_label(name)} download details"):
+    if FASTER_RCNN_MODEL_NAME not in AVAILABLE_MODELS:
+        if st.button("Download Faster R-CNN checkpoint", type="primary"):
+            prepare_faster_rcnn_checkpoint()
+        if error := st.session_state.get("faster_checkpoint_error"):
+            st.error("Faster R-CNN download failed. Check the connection and retry.")
+            with st.expander("Faster R-CNN download details"):
                 st.text(error)
     st.button("Open inspection", on_click=go_to, args=("Inspect",))
 
 
 AVAILABLE_MODELS = [name for name, config in MODELS.items() if config["path"] is not None]
-st.session_state.setdefault("inspect_scan", ScanWorkspace())
-st.session_state.setdefault("compare_scan", ScanWorkspace())
+for key in ("inspect_scan", "compare_scan"):
+    workspace = st.session_state.setdefault(key, ScanWorkspace())
+    if workspace.models is not None:
+        workspace.models = [name for name in workspace.models if name in MODELS] or None
+    if workspace.run is not None and any(name not in MODELS for name in workspace.run.models):
+        workspace.run = None
 
 with st.sidebar:
     st.markdown(
@@ -947,7 +919,7 @@ if page == "Inspect":
 elif page == "Compare":
 
     st.title("Compare model results")
-    st.write("Choose a scan and models to compare detections, confidence scores, and inference times.")
+    st.write("Compare YOLOv8 Large and Faster R-CNN detections, confidence scores, and inference times.")
 
     workspace = st.session_state.compare_scan
     models, confidence = display_comparison_controls(workspace)
@@ -990,12 +962,6 @@ elif page == "Compare":
         if len(results) == 1:
             st.info("One model returned results. Box agreement requires two successful results.")
         else:
-            if len(results) > 2:
-                comparison_pair = st.selectbox(
-                    "Pair for predictions and box agreement",
-                    list(combinations(results, 2)),
-                    format_func=lambda pair: " vs. ".join(model_label(name) for name in pair),
-                )
             with st.container(key="comparison_predictions"):
                 with st.expander("View paired predictions", expanded=True):
                     for name, column in zip(comparison_pair, st.columns(2)):

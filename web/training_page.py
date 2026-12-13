@@ -30,7 +30,6 @@ T = TypeVar("T")
 
 YOLO_RUN = "YOLOv8 Large · X-ray"
 FASTER_RUN = "Faster R-CNN · X-ray"
-BASELINES = ("YOLO11 Nano · COCO", "YOLOv8 Large · COCO")
 
 
 def read_artifact(path: Path, reader: Callable[[Path], T]) -> T | None:
@@ -148,10 +147,7 @@ def display_training() -> None:
     st.title("Training and evaluation")
     st.write("Explore the project’s saved training runs, held-out evaluation scores, and example predictions.")
     st.caption("These records describe the original training data and splits. The HUMS scans in Inspect are for trying the models live.")
-    model = st.selectbox("Training model", [YOLO_RUN, FASTER_RUN, *BASELINES])
-    if model in BASELINES:
-        st.info("This checkpoint was pretrained on COCO. The repository has no project training run for this baseline.")
-        return
+    model = st.selectbox("Training model", [YOLO_RUN, FASTER_RUN])
 
     display_configuration(model)
     available_splits = ["Training and validation", "Test"] if model == YOLO_RUN else ["Validation", "Test"]

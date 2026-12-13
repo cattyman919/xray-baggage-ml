@@ -1,24 +1,14 @@
-"""Local YOLO checkpoint candidates in selection order."""
+"""Resolve the trained YOLOv8 Large checkpoint for the workspace."""
 
 from pathlib import Path
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 PROJECT_YOLO = "YOLOv8 X-ray (Best)"
-YOLO11_COCO = "yolo11n-coco"
-YOLOV8_COCO = "yolov8l-coco"
-YOLO_PATHS = {
-    PROJECT_YOLO: (
-        Path("web/models/yolov8_xray_best.pt"),
-        Path("training/yolo/yolo_xray_detection_large/run_l_model/weights/best.pt"),
-    ),
-    YOLO11_COCO: (Path("models/yolo11n.pt"),),
-    YOLOV8_COCO: (Path("models/yolov8l.pt"),),
-}
+YOLO_CHECKPOINT = Path("models/yolov8-large.pt")
 
 
-def resolve_yolo_checkpoint(model_name: str, root: Path = REPOSITORY) -> Path | None:
-    for relative_path in YOLO_PATHS[model_name]:
-        path = root / relative_path
-        if path.is_file() and path.stat().st_size > 0:
-            return path.resolve()
+def resolve_yolo_checkpoint(root: Path = REPOSITORY) -> Path | None:
+    path = root / YOLO_CHECKPOINT
+    if path.is_file() and path.stat().st_size > 0:
+        return path.resolve()
     return None
