@@ -18,7 +18,7 @@ On Windows, use `python -m venv .venv` and activate it in PowerShell with `.venv
 
 ## Inspect a scan
 
-1. In **Inspect**, browse the local HUMS gallery 12 thumbnails at a time. Filter by dataset group or filename and click a thumbnail to open the scan in the viewer. Local browsing includes RGB, pseudocolor, and 16-bit high- and low-energy images. Use **Upload a scan instead** for a PNG, JPEG, BMP, or TIFF from outside the dataset.
+1. In **Inspect**, browse the local HUMS gallery 12 thumbnails at a time. Filter by dataset group or filename and click a thumbnail to open the scan and jump to the viewer. Local browsing includes RGB, pseudocolor, and 16-bit high- and low-energy images. Use **Upload a scan instead** for a PNG, JPEG, BMP, or TIFF from outside the dataset.
 2. Choose detection models and set the minimum confidence. The two X-ray detectors are selected by default when available. Select **Run inspection**.
 3. Review the annotated predictions and original scan in the full-width viewer. Use the image’s fullscreen control to inspect a small box more closely. The results table shows detection counts, inference times, and individual predictions. Download detections as a CSV.
 4. Open **Compare** to pick a scan and two or more models, then run the comparison directly. You can also open Compare from an inspection’s results to reuse that run. When more than two models succeed, choose a pair for the side-by-side predictions and box overlap.
