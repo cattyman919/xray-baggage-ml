@@ -1,0 +1,1272 @@
+import hashlib
+import logging
+import os
+import tempfile
+import urllib.request
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import plotly.express as px
+import plotly.graph_objects as go
+import streamlit as st
+import streamlit.components.v1 as components
+from PIL import Image, ImageOps
+
+from engines.faster_rcnn import (
+    MODEL_NAME as FASTER_RCNN_MODEL_NAME,
+    MODEL_PATH as FASTER_RCNN_MODEL_PATH,
+    resolve_checkpoint as resolve_faster_rcnn_checkpoint,
+    run_faster_rcnn_inference,
+)
+from engines.yolo_models import (
+    MODEL_NAME as YOLO_MODEL_NAME,
+    MODEL_PATH as YOLO_MODEL_PATH,
+    resolve_checkpoint as resolve_yolo_checkpoint,
+    run_yolo_inference,
+)
+
+
+st.set_page_config(
+    page_title="Baggage X-ray | Scan Workspace",
+    page_icon=":material/radar:",
+    layout="wide",
+)
+
+PROJECT_DIR = Path(__file__).resolve().parent
+EXAMPLE_OUTPUT = (
+    PROJECT_DIR.parent / "training" / "yolo" / "yolo_xray_detection_large"
+    / "run_l_model_preds" / "031819_jpg.rf.11ba763183fc9873745e88525fb9358d.jpg"
+)
+st.markdown(
+    f"<style>{(PROJECT_DIR / 'workspace.css').read_text()}</style>",
+    unsafe_allow_html=True,
+)
+
+MODELS = {
+    YOLO_MODEL_NAME: {
+        "label": "YOLOv8",
+        "path": resolve_yolo_checkpoint(),
+        "function": run_yolo_inference,
+        "card_key": "guide_yolo",
+        "description": "A single-stage model that predicts object classes and bounding boxes in one pass.",
+    },
+    FASTER_RCNN_MODEL_NAME: {
+        "label": "Faster R-CNN",
+        "path": resolve_faster_rcnn_checkpoint(),
+        "function": run_faster_rcnn_inference,
+        "card_key": "guide_faster",
+        "description": "A two-stage model with a ResNet-50 FPN backbone that proposes regions before classifying objects.",
+    },
+}
+
+
+def prepare_detection_frame(result, image_width, image_height):
+    """Create a numeric, geometry-enriched detection table."""
+    required_columns = ["Class", "Confidence", "X1", "Y1", "X2", "Y2"]
+    detections = result.get("detections", pd.DataFrame()).copy()
+
+    for column in required_columns:
+        if column not in detections.columns:
+            detections[column] = np.nan
+
+    detections = detections[required_columns].copy()
+    detections["Class"] = detections["Class"].fillna("Unknown").astype(str)
+
+    numeric_columns = ["Confidence", "X1", "Y1", "X2", "Y2"]
+    for column in numeric_columns:
+        detections[column] = pd.to_numeric(detections[column], errors="coerce")
+
+    detections = detections.dropna(subset=["Confidence", "X1", "Y1", "X2", "Y2"])
+
+    if detections.empty:
+        return detections
+
+    width = max(float(image_width), 1.0)
+    height = max(float(image_height), 1.0)
+    image_area = width * height
+    image_diagonal = float(np.hypot(width, height))
+
+    detections["Box Width (px)"] = (detections["X2"] - detections["X1"]).clip(lower=0)
+    detections["Box Height (px)"] = (detections["Y2"] - detections["Y1"]).clip(lower=0)
+    detections["Box Area (px²)"] = (
+        detections["Box Width (px)"] * detections["Box Height (px)"]
+    )
+    detections["Area (% image)"] = detections["Box Area (px²)"] / image_area * 100.0
+
+    safe_height = detections["Box Height (px)"].replace(0, np.nan)
+    detections["Aspect Ratio"] = detections["Box Width (px)"] / safe_height
+
+    detections["Center X (px)"] = (detections["X1"] + detections["X2"]) / 2.0
+    detections["Center Y (px)"] = (detections["Y1"] + detections["Y2"]) / 2.0
+    detections["Center X (%)"] = detections["Center X (px)"] / width * 100.0
+    detections["Center Y (%)"] = detections["Center Y (px)"] / height * 100.0
+
+    center_distance = np.hypot(
+        detections["Center X (px)"] - width / 2.0,
+        detections["Center Y (px)"] - height / 2.0
+    )
+    detections["Center Offset (% diagonal)"] = center_distance / image_diagonal * 100.0
+
+    margin_x = width * 0.10
+    margin_y = height * 0.10
+    detections["Near Image Edge"] = (
+        (detections["Center X (px)"] <= margin_x)
+        | (detections["Center X (px)"] >= width - margin_x)
+        | (detections["Center Y (px)"] <= margin_y)
+        | (detections["Center Y (px)"] >= height - margin_y)
+    )
+
+    # 4 x 4 occupancy grid; useful as a coarse spatial-spread descriptor.
+    grid_x = np.clip((detections["Center X (%)"] / 25.0).astype(int), 0, 3)
+    grid_y = np.clip((detections["Center Y (%)"] / 25.0).astype(int), 0, 3)
+    detections["Grid Cell"] = grid_y.astype(str) + "-" + grid_x.astype(str)
+
+    return detections
+
+
+def summarize_detections(model_name, result, detections, image_width, image_height):
+    """Calculate descriptive inference and bounding-box statistics."""
+    count = int(len(detections))
+    inference_time = max(float(result.get("inference_time", 0.0)), 0.0)
+    confidence = detections["Confidence"].dropna() if count else pd.Series(dtype=float)
+    areas = detections["Area (% image)"].dropna() if count else pd.Series(dtype=float)
+    aspect = detections["Aspect Ratio"].replace([np.inf, -np.inf], np.nan).dropna() if count else pd.Series(dtype=float)
+    offsets = detections["Center Offset (% diagonal)"].dropna() if count else pd.Series(dtype=float)
+
+    if count:
+        class_distribution = detections["Class"].value_counts(normalize=True)
+        class_entropy = float(-(class_distribution * np.log2(class_distribution)).sum())
+        grid_occupancy = float(detections["Grid Cell"].nunique() / 16.0 * 100.0)
+        edge_share = float(detections["Near Image Edge"].mean() * 100.0)
+    else:
+        class_entropy = 0.0
+        grid_occupancy = 0.0
+        edge_share = 0.0
+
+    megapixels = max((float(image_width) * float(image_height)) / 1_000_000.0, 1e-12)
+
+    return {
+        "Model": model_name,
+        "Detections": count,
+        "Inference Time (s)": inference_time,
+        "Detections per Second (image-level)": count / max(inference_time, 1e-12),
+        "Detections per Megapixel": count / megapixels,
+        "Mean Confidence": float(confidence.mean()) if not confidence.empty else 0.0,
+        "Median Confidence": float(confidence.median()) if not confidence.empty else 0.0,
+        "Confidence Std. Dev.": float(confidence.std(ddof=0)) if not confidence.empty else 0.0,
+        "Mean Box Area (% image)": float(areas.mean()) if not areas.empty else 0.0,
+        "Median Box Area (% image)": float(areas.median()) if not areas.empty else 0.0,
+        "Mean Box Aspect Ratio": float(aspect.mean()) if not aspect.empty else 0.0,
+        "Mean Center Offset (% diagonal)": float(offsets.mean()) if not offsets.empty else 0.0,
+        "Grid Occupancy (%)": grid_occupancy,
+        "Near-edge Detections (%)": edge_share,
+        "Class Entropy (bits)": class_entropy,
+        "Aggregate Box Area (% image)": float(areas.sum()) if not areas.empty else 0.0,
+    }
+
+
+def calculate_iou(box_a, box_b):
+    """Intersection over Union for two [x1, y1, x2, y2] boxes."""
+    x_left = max(float(box_a[0]), float(box_b[0]))
+    y_top = max(float(box_a[1]), float(box_b[1]))
+    x_right = min(float(box_a[2]), float(box_b[2]))
+    y_bottom = min(float(box_a[3]), float(box_b[3]))
+
+    intersection_width = max(0.0, x_right - x_left)
+    intersection_height = max(0.0, y_bottom - y_top)
+    intersection = intersection_width * intersection_height
+
+    area_a = max(0.0, float(box_a[2]) - float(box_a[0])) * max(
+        0.0, float(box_a[3]) - float(box_a[1])
+    )
+    area_b = max(0.0, float(box_b[2]) - float(box_b[0])) * max(
+        0.0, float(box_b[3]) - float(box_b[1])
+    )
+    union = area_a + area_b - intersection
+    return intersection / union if union > 0 else 0.0
+
+
+def match_model_boxes(detections_a, detections_b, iou_threshold=0.50):
+    """Greedy one-to-one, class-agnostic matching by descending IoU."""
+    candidates = []
+    coords = ["X1", "Y1", "X2", "Y2"]
+
+    for index_a, row_a in detections_a.iterrows():
+        box_a = row_a[coords].to_numpy(dtype=float)
+        for index_b, row_b in detections_b.iterrows():
+            box_b = row_b[coords].to_numpy(dtype=float)
+            overlap = calculate_iou(box_a, box_b)
+            if overlap >= iou_threshold:
+                candidates.append((overlap, index_a, index_b))
+
+    candidates.sort(reverse=True, key=lambda item: item[0])
+    used_a = set()
+    used_b = set()
+    matches = []
+
+    for overlap, index_a, index_b in candidates:
+        if index_a in used_a or index_b in used_b:
+            continue
+        used_a.add(index_a)
+        used_b.add(index_b)
+        matches.append({
+            "Model A detection": int(index_a) + 1,
+            "Model B detection": int(index_b) + 1,
+            "IoU": float(overlap),
+            "Confidence A": float(detections_a.loc[index_a, "Confidence"]),
+            "Confidence B": float(detections_b.loc[index_b, "Confidence"]),
+        })
+
+    unmatched = [
+        {"Model": "Model A", "Unmatched detections": len(detections_a) - len(used_a)},
+        {"Model": "Model B", "Unmatched detections": len(detections_b) - len(used_b)},
+    ]
+    return matches, unmatched
+
+
+def persist_inspection_models():
+    """Keep selected detector names when the Inspection page is not rendered."""
+    st.session_state.inspection_selected_models = list(
+        st.session_state.inspection_selected_models_widget
+    )
+
+
+def persist_inspection_confidence():
+    """Keep the confidence threshold when navigating between pages."""
+    st.session_state.inspection_confidence = int(
+        st.session_state.inspection_confidence_widget
+    )
+
+
+def style_analytics_figure(fig, height=390):
+    """Apply the application's dark visual style to Plotly figures."""
+    fig.update_layout(
+        template="plotly_dark",
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(8,15,28,0.25)",
+        font=dict(family="Inter", color="#EAF2FF", size=12),
+        title_font=dict(family="Inter", size=17, color="#FFFFFF"),
+        legend_title_font=dict(color="#EAF2FF"),
+        margin=dict(l=35, r=20, t=65, b=45),
+        height=height,
+        hoverlabel=dict(
+            bgcolor="#14243A",
+            bordercolor="#35D6D0",
+            font=dict(color="#FFFFFF", family="Inter")
+        )
+    )
+    fig.update_layout(
+        legend=dict(
+            font=dict(family="Inter", size=12, color="#FFFFFF"),
+            title_font=dict(family="Inter", size=12, color="#FFFFFF")
+        )
+    )
+    fig.update_xaxes(
+        gridcolor="rgba(160,190,220,0.12)",
+        zerolinecolor="rgba(160,190,220,0.18)",
+        linecolor="rgba(160,190,220,0.25)",
+        tickfont=dict(family="Inter", size=11, color="#FFFFFF"),
+        title_font=dict(family="Inter", size=12, color="#FFFFFF"),
+        automargin=True
+    )
+    fig.update_yaxes(
+        gridcolor="rgba(160,190,220,0.12)",
+        zerolinecolor="rgba(160,190,220,0.18)",
+        linecolor="rgba(160,190,220,0.25)",
+        tickfont=dict(family="Inter", size=11, color="#FFFFFF"),
+        title_font=dict(family="Inter", size=12, color="#FFFFFF"),
+        automargin=True
+    )
+    return fig
+
+
+
+MODEL_RELEASE_TAG = "v1.0-models"
+MODEL_RELEASE_BASE_URL = (
+    "https://github.com/mneochengrustno/Works/releases/download/"
+    f"{MODEL_RELEASE_TAG}"
+)
+
+MODEL_ASSETS = {
+    YOLO_MODEL_NAME: {
+        "path": YOLO_MODEL_PATH,
+        "url": f"{MODEL_RELEASE_BASE_URL}/yolov8_xray_best.pt",
+        "sha256": "3677308017d090ee76a7cfb62e997f43b23e1d81b9857fc491aa1a76f8941983",
+    },
+    FASTER_RCNN_MODEL_NAME: {
+        "path": FASTER_RCNN_MODEL_PATH,
+        "url": f"{MODEL_RELEASE_BASE_URL}/fasterrcnn_xray_baggage.pth",
+        "sha256": "3573de244cf41db3adeb7511aa7ca749b4ecc66dd62ce27a7da2df9f7382ed1e",
+    },
+}
+
+
+def download_checkpoint(asset, progress_bar=None):
+    """Download one public GitHub Release asset and verify its SHA-256 hash."""
+    target_path = asset["path"]
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # Do not download a checkpoint that is already present locally.
+    if target_path.exists() and target_path.stat().st_size > 0:
+        return False
+
+    with tempfile.NamedTemporaryFile(
+        dir=target_path.parent, prefix=target_path.name + ".", suffix=".download", delete=False
+    ) as temporary_file:
+        temporary_path = Path(temporary_file.name)
+
+    request = urllib.request.Request(
+        asset["url"],
+        headers={
+            "User-Agent": "XRay-Luggage-Inspection-Framework/1.0",
+            "Accept": "application/octet-stream",
+        },
+    )
+
+    digest = hashlib.sha256()
+    bytes_downloaded = 0
+
+    try:
+        # urllib follows GitHub's redirect to the release-asset storage.
+        with urllib.request.urlopen(request, timeout=120) as response:
+            content_length = response.headers.get("Content-Length")
+            total_bytes = int(content_length) if content_length else 0
+
+            with temporary_path.open("wb") as output_file:
+                while True:
+                    chunk = response.read(1024 * 1024)
+                    if not chunk:
+                        break
+
+                    output_file.write(chunk)
+                    digest.update(chunk)
+                    bytes_downloaded += len(chunk)
+
+                    if progress_bar is not None and total_bytes > 0:
+                        progress_bar.progress(
+                            min(bytes_downloaded / total_bytes, 1.0)
+                        )
+
+        if bytes_downloaded == 0:
+            raise RuntimeError("GitHub returned an empty file.")
+
+        if total_bytes > 0 and bytes_downloaded != total_bytes:
+            raise RuntimeError(
+                f"Incomplete download: received {bytes_downloaded} of "
+                f"{total_bytes} bytes."
+            )
+
+        actual_sha256 = digest.hexdigest()
+        expected_sha256 = asset["sha256"]
+
+        if actual_sha256.lower() != expected_sha256.lower():
+            raise RuntimeError(
+                "SHA-256 verification failed. The downloaded file does not "
+                "match the checkpoint published in the GitHub Release."
+            )
+
+        # Replace the target only after a complete and verified download.
+        os.replace(temporary_path, target_path)
+        return True
+
+    finally:
+        temporary_path.unlink(missing_ok=True)
+
+
+
+def prepare_missing_checkpoints():
+    errors = {}
+    with st.status("Downloading model checkpoints…", expanded=True) as status:
+        for name, asset in MODEL_ASSETS.items():
+            if MODELS[name]["path"] is not None:
+                continue
+            st.write(model_label(name))
+            progress = st.progress(0.0)
+            try:
+                download_checkpoint(asset, progress)
+            except Exception as error:
+                errors[name] = str(error)
+            finally:
+                progress.empty()
+        status.update(
+            label="Download incomplete" if errors else "Model checkpoints ready",
+            state="error" if errors else "complete",
+        )
+    st.session_state.checkpoint_errors = errors
+    st.rerun()
+
+
+def model_label(name):
+    return MODELS[name]["label"]
+
+
+def go_to(page_name):
+    st.session_state.workspace_page = page_name
+
+
+def clear_image():
+    st.session_state.uploaded_image = None
+    st.session_state.uploaded_image_name = None
+    st.session_state.upload_error = None
+    st.session_state.analysis_results = None
+    st.session_state.last_run = None
+    st.session_state.uploader_version += 1
+
+
+def read_upload(uploader_key):
+    upload = st.session_state[uploader_key]
+    st.session_state.uploaded_image = None
+    st.session_state.uploaded_image_name = None
+    st.session_state.upload_error = None
+    st.session_state.analysis_results = None
+    st.session_state.last_run = None
+    if upload is None:
+        return
+    try:
+        with Image.open(upload) as opened:
+            st.session_state.uploaded_image = ImageOps.exif_transpose(opened).convert("RGB")
+        st.session_state.uploaded_image_name = upload.name
+    except (OSError, ValueError, Image.DecompressionBombError):
+        st.session_state.upload_error = "This file could not be opened as an image. Choose another scan."
+
+
+def run_inspection(image, selected_models, confidence):
+    results = {}
+    errors = {}
+    with st.status("Running inspection…", expanded=True) as status:
+        for name in selected_models:
+            st.write(f"Running {model_label(name)}…")
+            try:
+                results[name] = MODELS[name]["function"](name, image, confidence)
+            except Exception as error:
+                logging.exception("Inference failed for %s", name)
+                errors[name] = str(error)
+        status.update(
+            label="Inspection needs attention" if errors else "Inspection complete",
+            state="error" if errors else "complete",
+            expanded=False,
+        )
+    st.session_state.analysis_results = results
+    st.session_state.last_run = {
+        "models": selected_models,
+        "confidence": confidence,
+        "errors": errors,
+    }
+
+
+def display_scan(image, results):
+    with st.container(border=True, key="scan_preview"):
+        st.markdown("### Scan viewer" if image is not None else "### Example output")
+        if image is None:
+            if EXAMPLE_OUTPUT.is_file():
+                st.image(str(EXAMPLE_OUTPUT), use_container_width=True)
+                st.caption("YOLOv8 evaluation image with a predicted bounding box.")
+            else:
+                st.markdown(
+                    '<div class="scan-placeholder">Upload an image to preview it here.</div>',
+                    unsafe_allow_html=True,
+                )
+        else:
+            if results:
+                tabs = st.tabs([*(model_label(name) for name in results), "Original"])
+                for tab, result in zip(tabs[:-1], results.values()):
+                    tab.image(result["image"], use_container_width=True)
+                tabs[-1].image(image, use_container_width=True)
+            else:
+                st.image(image, use_container_width=True)
+            st.text(st.session_state.uploaded_image_name or "Uploaded scan")
+            st.caption(f"{image.width} × {image.height} pixels")
+
+
+def display_results(results, last_run):
+    with st.container(border=True, key="inspection_results"):
+        details, action = st.columns([3, 2], vertical_alignment="center")
+        details.subheader("Detection results")
+        if len(results) > 1:
+            action.button(
+                "Compare model results",
+                on_click=go_to,
+                args=("Compare",),
+                use_container_width=True,
+            )
+        if last_run:
+            st.caption(f"Minimum confidence for this run · {last_run['confidence']:.0%}")
+
+        summary = pd.DataFrame(
+            [
+                {
+                    "Model": model_label(name),
+                    "Detections": result["count"],
+                    "Inference (s)": result["inference_time"],
+                }
+                for name, result in results.items()
+            ],
+        )
+        st.dataframe(
+            summary,
+            column_config={"Inference (s)": st.column_config.NumberColumn(format="%.3f")},
+            use_container_width=True,
+            hide_index=True,
+        )
+
+        tables = [
+            result["detections"].assign(Model=model_label(name))
+            for name, result in results.items()
+            if result["count"]
+        ]
+        if not tables:
+            st.info("No detections met the confidence threshold.")
+            return
+
+        detections = pd.concat(tables, ignore_index=True)
+        columns = ["Model", "Class", "Confidence", "X1", "Y1", "X2", "Y2"]
+        detections = detections[columns].sort_values("Confidence", ascending=False)
+        st.dataframe(
+            detections.assign(Confidence=detections["Confidence"] * 100),
+            column_config={
+                "Confidence": st.column_config.NumberColumn("Confidence (%)", format="%.1f"),
+            },
+            use_container_width=True,
+            hide_index=True,
+        )
+        st.download_button(
+            "Download detections (CSV)",
+            detections.to_csv(index=False).encode("utf-8"),
+            file_name="xray-detections.csv",
+            mime="text/csv",
+            on_click="ignore",
+            help="The CSV stores confidence as a score from 0 to 1, and box coordinates in pixels.",
+        )
+
+
+def display_inspection():
+    st.markdown('<div class="eyebrow">Inspection workspace</div>', unsafe_allow_html=True)
+    st.title("Inspect a baggage scan")
+    st.markdown(
+        '<p class="intro">Upload an X-ray to locate objects and review '
+        'predictions from YOLOv8 and Faster R-CNN.</p>',
+        unsafe_allow_html=True,
+    )
+
+    controls, viewer = st.columns([5, 7], gap="large")
+    with controls:
+        with st.container(border=True, key="inspection_controls"):
+            st.markdown("### Scan image")
+            uploader_key = f"xray_upload_{st.session_state.uploader_version}"
+            st.file_uploader(
+                "Upload a baggage X-ray",
+                type=["png", "jpg", "jpeg", "bmp"],
+                key=uploader_key,
+                on_change=read_upload,
+                args=(uploader_key,),
+                label_visibility="collapsed",
+            )
+            image = st.session_state.uploaded_image
+            if st.session_state.get("upload_error"):
+                st.error(st.session_state.upload_error)
+            if image is not None:
+                st.button("Clear scan", on_click=clear_image, key="clear_scan")
+
+            st.divider()
+            st.markdown("### Detection settings")
+            if "inspection_selected_models_widget" not in st.session_state:
+                st.session_state.inspection_selected_models_widget = [
+                    name for name in st.session_state.inspection_selected_models
+                    if name in AVAILABLE_MODELS
+                ]
+            if "inspection_confidence_widget" not in st.session_state:
+                st.session_state.inspection_confidence_widget = st.session_state.inspection_confidence
+
+            selected_models = st.multiselect(
+                "Detection models",
+                options=AVAILABLE_MODELS,
+                format_func=model_label,
+                key="inspection_selected_models_widget",
+                on_change=persist_inspection_models,
+                placeholder="Choose at least one model",
+                disabled=not AVAILABLE_MODELS,
+            )
+            confidence_percent = st.slider(
+                "Minimum confidence",
+                min_value=5,
+                max_value=95,
+                step=5,
+                format="%d%%",
+                key="inspection_confidence_widget",
+                on_change=persist_inspection_confidence,
+                help="Only predictions at or above this score appear in the results.",
+            )
+            confidence = confidence_percent / 100
+
+            if st.button(
+                "Run inspection",
+                type="primary",
+                use_container_width=True,
+                disabled=image is None or not selected_models,
+            ):
+                run_inspection(image, selected_models, confidence)
+
+            if not AVAILABLE_MODELS:
+                st.button("Set up models", on_click=go_to, args=("Models",))
+            elif image is None:
+                st.caption("Add a scan to enable inspection.")
+            elif not selected_models:
+                st.caption("Choose a model to enable inspection.")
+
+    results = st.session_state.analysis_results
+    last_run = st.session_state.get("last_run")
+    with viewer:
+        display_scan(image, results)
+    if last_run:
+        if (
+            set(last_run["models"]) != set(selected_models)
+            or last_run["confidence"] != confidence
+        ):
+            st.info("Settings changed. Run inspection again to apply them to the results.")
+        for name, error in last_run["errors"].items():
+            st.error(f"{model_label(name)} could not analyze the scan. Try running it again.")
+            with st.expander(f"{model_label(name)} error details"):
+                st.text(error)
+    if results:
+        display_results(results, last_run)
+
+
+def display_model_guide():
+    st.title("Detection models")
+    st.markdown(
+        '<p class="intro">Both models run on the CPU and detect five object classes.</p>',
+        unsafe_allow_html=True,
+    )
+    cards = st.columns(2, gap="large")
+    for (name, config), card in zip(MODELS.items(), cards):
+        with card:
+            with st.container(border=True, key=config["card_key"]):
+                st.subheader(config["label"])
+                st.write(config["description"])
+                path = config["path"]
+                if path is None:
+                    st.warning("Checkpoint missing")
+                else:
+                    st.success("Checkpoint available")
+                    st.caption(f"{path.name} · {path.stat().st_size / (1024 ** 2):.1f} MiB")
+
+    if len(AVAILABLE_MODELS) < len(MODELS):
+        st.write("Download missing trained checkpoints from the project's release.")
+        if st.button("Download missing models", type="primary"):
+            prepare_missing_checkpoints()
+        for name, error in st.session_state.get("checkpoint_errors", {}).items():
+            st.error(f"{model_label(name)} download failed. Check the connection and retry.")
+            with st.expander(f"{model_label(name)} download details"):
+                st.text(error)
+    st.caption(
+        "Class labels may appear as numeric IDs. YOLOv8 foreground IDs start at 0 "
+        "and Faster R-CNN foreground IDs start at 1."
+    )
+    st.button("Open inspection", on_click=go_to, args=("Inspect",))
+
+
+AVAILABLE_MODELS = [name for name, config in MODELS.items() if config["path"] is not None]
+for key, value in {
+    "uploaded_image": None,
+    "uploaded_image_name": None,
+    "uploader_version": 0,
+    "analysis_results": None,
+    "inspection_confidence": 25,
+}.items():
+    st.session_state.setdefault(key, value)
+
+# Include newly installed models without restoring explicitly deselected models.
+previously_available = st.session_state.get("available_models", [])
+selected = st.session_state.get("inspection_selected_models", [])
+st.session_state.inspection_selected_models = [
+    name for name in AVAILABLE_MODELS if name in selected or name not in previously_available
+]
+if previously_available != AVAILABLE_MODELS:
+    st.session_state.pop("inspection_selected_models_widget", None)
+st.session_state.available_models = AVAILABLE_MODELS
+
+with st.sidebar:
+    st.markdown(
+        '<div class="brand"><span>Baggage X-ray</span><strong>Scan workspace</strong></div>',
+        unsafe_allow_html=True,
+    )
+    page = st.radio("Workspace", ["Inspect", "Compare", "Models"], key="workspace_page")
+    st.divider()
+    st.markdown("**Model availability**")
+    st.caption(
+        f"{len(AVAILABLE_MODELS)} of {len(MODELS)} checkpoints available · CPU inference"
+    )
+    for name in MODELS:
+        status = "Available" if name in AVAILABLE_MODELS else "Missing"
+        st.caption(f"{model_label(name)} · {status}")
+    st.caption("Research prototype")
+
+# Streamlit keeps the scroll position when a radio widget changes the active page.
+if st.session_state.get("previous_workspace_page") != page:
+    st.session_state.previous_workspace_page = page
+    components.html(
+        """
+        <script>
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+            window.parent.document.querySelector('[data-testid="stMain"]')?.scrollTo(0, 0);
+        }));
+        </script>
+        """,
+        height=0,
+        width=0,
+    )
+
+if page == "Inspect":
+    display_inspection()
+
+
+elif page == "Compare":
+
+    st.title("Compare model results")
+    st.write("Review detections, confidence scores, and inference times for the same scan.")
+
+    results = st.session_state.analysis_results
+    source_image = st.session_state.uploaded_image
+
+    if not results:
+        st.info("Run an inspection with both models to compare their results here.")
+        st.button("Open inspection", type="primary", on_click=go_to, args=("Inspect",))
+    elif source_image is None:
+        st.warning("The source image is not available in the current session. Please run the analysis again.")
+    else:
+        image_width, image_height = source_image.size
+        model_colors = {
+            YOLO_MODEL_NAME: "#35D6D0",
+            FASTER_RCNN_MODEL_NAME: "#579BFF"
+        }
+
+        prepared = {}
+        summaries = []
+        for model_name, result in results.items():
+            frame = prepare_detection_frame(result, image_width, image_height)
+            prepared[model_label(model_name)] = frame
+            summaries.append(
+                summarize_detections(
+                    model_label(model_name),
+                    result,
+                    frame,
+                    image_width,
+                    image_height
+                )
+            )
+
+        summary_df = pd.DataFrame(summaries)
+        color_map = {
+            model_label(name): model_colors[name] for name in results
+        }
+        all_detections = []
+        for model_name, frame in prepared.items():
+            if not frame.empty:
+                model_frame = frame.copy()
+                model_frame["Model"] = model_name
+                all_detections.append(model_frame)
+        combined_df = pd.concat(all_detections, ignore_index=True) if all_detections else pd.DataFrame()
+
+        last_run = st.session_state.get("last_run")
+        threshold = f" · {last_run['confidence']:.0%} minimum confidence" if last_run else ""
+        st.caption(f"{image_width} × {image_height} pixels{threshold}")
+        if len(results) == 1:
+            st.info("One model returned results. Run both models to view box agreement.")
+            st.button("Open inspection", on_click=go_to, args=("Inspect",))
+        else:
+            with st.container(key="comparison_predictions"):
+                with st.expander("View both predictions", expanded=True):
+                    for name, column in zip(results, st.columns(len(results))):
+                        with column:
+                            st.markdown(f"**{model_label(name)}**")
+                            st.image(results[name]["image"], use_container_width=True)
+
+        st.subheader("At a glance")
+        overview_columns = ["Model", "Detections", "Inference Time (s)", "Mean Confidence"]
+        overview = summary_df[overview_columns].copy()
+        overview["Mean Confidence"] = overview["Mean Confidence"].where(
+            overview["Detections"].gt(0)
+        ).mul(100)
+        st.dataframe(
+            overview,
+            column_config={
+                "Inference Time (s)": st.column_config.NumberColumn("Inference (s)", format="%.3f"),
+                "Mean Confidence": st.column_config.NumberColumn("Mean confidence (%)", format="%.1f"),
+            },
+            use_container_width=True,
+            hide_index=True,
+        )
+        st.caption("These summaries are for one scan. Confidence is the model's prediction score.")
+        with st.expander("All comparison metrics"):
+            st.dataframe(summary_df.round(4), use_container_width=True, hide_index=True)
+
+        tab_overview, tab_confidence, tab_geometry, tab_spatial, tab_agreement = st.tabs([
+            "Overview",
+            "Confidence",
+            "Bounding Boxes",
+            "Spatial Analysis",
+            "Model Agreement"
+        ])
+
+        # ----------------------------------------------------
+        # TAB 1 — OVERVIEW
+        # ----------------------------------------------------
+        with tab_overview:
+            st.markdown("### Detection volume and computational cost")
+            left, right = st.columns(2)
+
+            with left:
+                fig = px.bar(
+                    summary_df,
+                    x="Model",
+                    y="Detections",
+                    color="Model",
+                    color_discrete_map=color_map,
+                    text="Detections",
+                    title="Detection Count",
+                    hover_data=["Mean Confidence", "Grid Occupancy (%)"]
+                )
+                fig.update_traces(textposition="outside", marker_line_width=0)
+                style_analytics_figure(fig)
+                fig.update_layout(showlegend=False)
+                st.plotly_chart(fig, use_container_width=True)
+
+            with right:
+                fig = px.bar(
+                    summary_df,
+                    x="Model",
+                    y="Inference Time (s)",
+                    color="Model",
+                    color_discrete_map=color_map,
+                    text="Inference Time (s)",
+                    title="Inference Latency",
+                    hover_data=["Detections", "Detections per Second (image-level)"]
+                )
+                fig.update_traces(texttemplate="%{text:.3f} s", textposition="outside", marker_line_width=0)
+                style_analytics_figure(fig)
+                fig.update_layout(showlegend=False)
+                st.plotly_chart(fig, use_container_width=True)
+
+            fig = px.bar(
+                summary_df,
+                x="Model",
+                y="Detections per Second (image-level)",
+                color="Model",
+                color_discrete_map=color_map,
+                text="Detections per Second (image-level)",
+                title="Detections per Second on This Image",
+                hover_data=["Inference Time (s)", "Detections"]
+            )
+            fig.update_traces(
+                texttemplate="%{text:.2f}",
+                textposition="outside",
+                marker_line_width=0
+            )
+            style_analytics_figure(fig)
+            fig.update_layout(showlegend=False)
+            st.plotly_chart(fig, use_container_width=True)
+
+            # Full-width scatter plot gives the two model markers more room.
+            # Labels are intentionally removed from the markers; model names
+            # are shown in the white legend and exact values remain on hover.
+            fig = px.scatter(
+                summary_df,
+                x="Inference Time (s)",
+                y="Detections",
+                color="Model",
+                color_discrete_map=color_map,
+                title="Detection Count vs. Inference Time",
+                hover_data={
+                    "Model": True,
+                    "Inference Time (s)": ":.4f",
+                    "Detections": True,
+                    "Mean Confidence": ":.1%",
+                    "Mean Box Area (% image)": ":.3f"
+                }
+            )
+            fig.update_traces(
+                marker=dict(size=17, line=dict(width=1.5, color="#FFFFFF")),
+                selector=dict(mode="markers")
+            )
+            style_analytics_figure(fig, height=470)
+            fig.update_layout(
+                showlegend=True,
+                legend=dict(
+                    orientation="h",
+                    yanchor="bottom",
+                    y=1.02,
+                    xanchor="right",
+                    x=1,
+                    font=dict(color="#FFFFFF", family="Inter", size=12)
+                ),
+                margin=dict(l=55, r=35, t=90, b=60)
+            )
+            st.plotly_chart(fig, use_container_width=True)
+
+            st.info(
+                "The detections-per-second value is detections divided by the measured "
+                "single-image latency. It is not a sustained video FPS benchmark."
+            )
+
+            if len(summary_df) == 2:
+                first, second = summary_df.iloc[0], summary_df.iloc[1]
+                latency_a = float(first["Inference Time (s)"])
+                latency_b = float(second["Inference Time (s)"])
+                if min(latency_a, latency_b) > 0:
+                    faster_name = first["Model"] if latency_a < latency_b else second["Model"]
+                    speed_ratio = max(latency_a, latency_b) / min(latency_a, latency_b)
+                    st.markdown(
+                        f"**Latency comparison:** {faster_name} completed inference "
+                        f"{speed_ratio:.2f}× faster on this input image."
+                    )
+
+        # ----------------------------------------------------
+        # TAB 2 — CONFIDENCE ANALYSIS
+        # ----------------------------------------------------
+        with tab_confidence:
+            st.markdown("### Confidence distribution")
+            if combined_df.empty:
+                st.info("Neither model returned detections for this image; confidence distributions are unavailable.")
+            else:
+                left, right = st.columns(2)
+                with left:
+                    fig = px.box(
+                        combined_df,
+                        x="Model",
+                        y="Confidence",
+                        color="Model",
+                        color_discrete_map=color_map,
+                        points="all",
+                        title="Confidence Score Spread"
+                    )
+                    fig.update_yaxes(tickformat=".0%", range=[0, 1.05])
+                    style_analytics_figure(fig)
+                    fig.update_layout(showlegend=False)
+                    st.plotly_chart(fig, use_container_width=True)
+
+                with right:
+                    fig = px.histogram(
+                        combined_df,
+                        x="Confidence",
+                        color="Model",
+                        color_discrete_map=color_map,
+                        barmode="overlay",
+                        opacity=0.72,
+                        nbins=20,
+                        histnorm="probability density",
+                        title="Confidence Density Distribution"
+                    )
+                    fig.update_xaxes(tickformat=".0%", range=[0, 1])
+                    style_analytics_figure(fig)
+                    st.plotly_chart(fig, use_container_width=True)
+
+                fig = px.scatter(
+                    combined_df,
+                    x="Area (% image)",
+                    y="Confidence",
+                    color="Model",
+                    color_discrete_map=color_map,
+                    symbol="Model",
+                    hover_data=["Class", "Box Width (px)", "Box Height (px)"],
+                    title="Confidence vs. Relative Bounding-Box Area"
+                )
+                fig.update_yaxes(tickformat=".0%", range=[0, 1.05])
+                style_analytics_figure(fig, height=430)
+                st.plotly_chart(fig, use_container_width=True)
+
+                confidence_class = (
+                    combined_df.groupby(["Model", "Class"], as_index=False)
+                    .agg(Mean_Confidence=("Confidence", "mean"), Count=("Confidence", "size"))
+                )
+                if not confidence_class.empty:
+                    fig = px.bar(
+                        confidence_class,
+                        x="Class",
+                        y="Mean_Confidence",
+                        color="Model",
+                        barmode="group",
+                        color_discrete_map=color_map,
+                        text="Count",
+                        title="Mean Confidence by Class ID",
+                        hover_data={"Count": True, "Mean_Confidence": ":.3f"}
+                    )
+                    fig.update_yaxes(tickformat=".0%", range=[0, 1.05], title="Mean confidence")
+                    fig.update_traces(texttemplate="n=%{text}", textposition="outside")
+                    style_analytics_figure(fig)
+                    st.plotly_chart(fig, use_container_width=True)
+
+            st.caption(
+                "Mean confidence, median confidence and confidence dispersion describe "
+                "the score distribution. A high score does not prove that a detection is correct."
+            )
+
+        # ----------------------------------------------------
+        # TAB 3 — BOUNDING-BOX GEOMETRY
+        # ----------------------------------------------------
+        with tab_geometry:
+            st.markdown("### Bounding-box geometry")
+            if combined_df.empty:
+                st.info("Bounding-box statistics are unavailable because no detections were returned.")
+            else:
+                left, right = st.columns(2)
+                with left:
+                    fig = px.histogram(
+                        combined_df,
+                        x="Area (% image)",
+                        color="Model",
+                        color_discrete_map=color_map,
+                        barmode="overlay",
+                        opacity=0.68,
+                        nbins=24,
+                        title="Bounding-Box Area Distribution"
+                    )
+                    fig.update_xaxes(title="Area relative to image (%)")
+                    style_analytics_figure(fig)
+                    st.plotly_chart(fig, use_container_width=True)
+
+                with right:
+                    fig = px.box(
+                        combined_df,
+                        x="Model",
+                        y="Aspect Ratio",
+                        color="Model",
+                        color_discrete_map=color_map,
+                        points="all",
+                        title="Bounding-Box Aspect Ratio"
+                    )
+                    style_analytics_figure(fig)
+                    fig.update_layout(showlegend=False)
+                    st.plotly_chart(fig, use_container_width=True)
+
+                fig = px.scatter(
+                    combined_df,
+                    x="Box Width (px)",
+                    y="Box Height (px)",
+                    color="Model",
+                    color_discrete_map=color_map,
+                    size="Confidence",
+                    size_max=24,
+                    symbol="Model",
+                    hover_data=["Class", "Confidence", "Area (% image)", "Aspect Ratio"],
+                    title="Bounding-Box Width vs. Height"
+                )
+                style_analytics_figure(fig, height=440)
+                st.plotly_chart(fig, use_container_width=True)
+
+                area_summary = (
+                    combined_df.groupby("Model", as_index=False)
+                    .agg(
+                        Mean_Area=("Area (% image)", "mean"),
+                        Median_Area=("Area (% image)", "median"),
+                        Total_Area=("Area (% image)", "sum")
+                    )
+                )
+                area_long = area_summary.melt(
+                    id_vars="Model",
+                    value_vars=["Mean_Area", "Median_Area", "Total_Area"],
+                    var_name="Area Statistic",
+                    value_name="Area (% image)"
+                )
+                fig = px.bar(
+                    area_long,
+                    x="Model",
+                    y="Area (% image)",
+                    color="Area Statistic",
+                    barmode="group",
+                    title="Mean, Median and Aggregate Box Area",
+                    color_discrete_sequence=["#35D6D0", "#579BFF", "#A78BFA"]
+                )
+                style_analytics_figure(fig)
+                st.plotly_chart(fig, use_container_width=True)
+
+            st.caption(
+                "Aggregate box area is the sum of individual rectangle areas divided by image area. "
+                "Overlapping boxes are counted more than once, so this value can exceed 100%."
+            )
+
+        # ----------------------------------------------------
+        # TAB 4 — SPATIAL ANALYSIS
+        # ----------------------------------------------------
+        with tab_spatial:
+            st.markdown("### Spatial distribution of detections")
+            if combined_df.empty:
+                st.info("Spatial analysis is unavailable because no detections were returned.")
+            else:
+                left, right = st.columns(2)
+                with left:
+                    fig = px.scatter(
+                        combined_df,
+                        x="Center X (%)",
+                        y="Center Y (%)",
+                        color="Model",
+                        color_discrete_map=color_map,
+                        size="Area (% image)",
+                        size_max=30,
+                        symbol="Model",
+                        hover_data=["Class", "Confidence", "Center Offset (% diagonal)"],
+                        title="Normalized Detection Centers"
+                    )
+                    fig.update_xaxes(range=[0, 100], title="Horizontal image position (%)")
+                    fig.update_yaxes(range=[100, 0], title="Vertical image position (%)")
+                    style_analytics_figure(fig)
+                    st.plotly_chart(fig, use_container_width=True)
+
+                with right:
+                    fig = px.histogram(
+                        combined_df,
+                        x="Center Offset (% diagonal)",
+                        color="Model",
+                        color_discrete_map=color_map,
+                        barmode="overlay",
+                        opacity=0.68,
+                        nbins=20,
+                        title="Distance from Image Center"
+                    )
+                    fig.update_xaxes(title="Distance (% of image diagonal)")
+                    style_analytics_figure(fig)
+                    st.plotly_chart(fig, use_container_width=True)
+
+                heatmap_columns = st.columns(len(prepared))
+                for index, (model_name, frame) in enumerate(prepared.items()):
+                    with heatmap_columns[index]:
+                        st.markdown(f"**{model_name} — 4×4 density grid**")
+                        if frame.empty:
+                            st.info("No detections")
+                        else:
+                            heatmap, _, _ = np.histogram2d(
+                                frame["Center Y (%)"],
+                                frame["Center X (%)"],
+                                bins=4,
+                                range=[[0, 100], [0, 100]]
+                            )
+                            fig = go.Figure(
+                                data=go.Heatmap(
+                                    z=heatmap,
+                                    colorscale=[[0, "#10243A"], [0.35, "#167C91"], [1, "#35D6D0"]],
+                                    showscale=True,
+                                    colorbar=dict(title="Count", tickfont=dict(color="#EAF2FF"))
+                                )
+                            )
+                            fig.update_layout(
+                                xaxis=dict(title="Image X", tickvals=[0, 1, 2, 3], ticktext=["0–25", "25–50", "50–75", "75–100"]),
+                                yaxis=dict(title="Image Y", tickvals=[0, 1, 2, 3], ticktext=["0–25", "25–50", "50–75", "75–100"], autorange="reversed"),
+                            )
+                            style_analytics_figure(fig, height=330)
+                            st.plotly_chart(fig, use_container_width=True)
+
+                st.caption(
+                    "Grid occupancy is the percentage of 16 equal image regions containing at least one detection center. "
+                    "Center offset is normalized by the image diagonal; neither statistic measures correctness."
+                )
+
+        # ----------------------------------------------------
+        # TAB 5 — MODEL AGREEMENT
+        # ----------------------------------------------------
+        with tab_agreement:
+            st.markdown("### Agreement between model predictions")
+            if len(prepared) != 2:
+                st.info("Select and run both models on the same image to calculate box-level agreement.")
+            else:
+                model_names = list(prepared.keys())
+                frame_a = prepared[model_names[0]]
+                frame_b = prepared[model_names[1]]
+                matches, unmatched = match_model_boxes(frame_a, frame_b, iou_threshold=0.50)
+
+                matched_count = len(matches)
+                max_count = max(len(frame_a), len(frame_b))
+                agreement_rate = matched_count / max_count * 100.0 if max_count else 0.0
+                mean_matched_iou = float(np.mean([item["IoU"] for item in matches])) if matches else 0.0
+
+                a1, a2, a3, a4 = st.columns(4)
+                a1.metric("Matched box pairs", matched_count)
+                a2.metric("Agreement coverage", f"{agreement_rate:.1f}%")
+                a3.metric("Mean IoU of matches", f"{mean_matched_iou:.3f}")
+                a4.metric("IoU threshold", "0.50")
+
+                st.write(
+                    "Boxes are matched one-to-one using descending Intersection over Union (IoU). "
+                    "Agreement coverage = matched pairs / max(number of detections from either model). "
+                    "Class labels are deliberately ignored because the semantic class mapping has not been verified."
+                )
+
+                left, right = st.columns(2)
+                with left:
+                    unmatched_df = pd.DataFrame(unmatched)
+                    unmatched_df["Model"] = [model_names[0], model_names[1]]
+                    fig = px.bar(
+                        unmatched_df,
+                        x="Model",
+                        y="Unmatched detections",
+                        color="Model",
+                        color_discrete_map=color_map,
+                        text="Unmatched detections",
+                        title="Unmatched Detections"
+                    )
+                    fig.update_traces(textposition="outside")
+                    style_analytics_figure(fig)
+                    fig.update_layout(showlegend=False)
+                    st.plotly_chart(fig, use_container_width=True)
+
+                with right:
+                    if matches:
+                        match_df = pd.DataFrame(matches)
+                        fig = px.bar(
+                            match_df,
+                            x="Model A detection",
+                            y="IoU",
+                            color="IoU",
+                            color_continuous_scale=[[0, "#287FC4"], [1, "#35D6D0"]],
+                            range_color=[0, 1],
+                            text="IoU",
+                            title="IoU of Matched Detection Pairs",
+                            hover_data=["Model B detection", "Confidence A", "Confidence B"]
+                        )
+                        fig.update_traces(texttemplate="%{text:.2f}", textposition="outside")
+                        fig.update_yaxes(range=[0, 1.08])
+                        style_analytics_figure(fig)
+                        st.plotly_chart(fig, use_container_width=True)
+                    else:
+                        st.info("No detection pairs reached IoU ≥ 0.50.")
+
+                if matches:
+                    st.markdown("#### Matched detection pairs")
+                    match_table = pd.DataFrame(matches).copy()
+                    match_table["IoU"] = match_table["IoU"].map(lambda value: f"{value:.3f}")
+                    match_table["Confidence A"] = match_table["Confidence A"].map(lambda value: f"{value:.1%}")
+                    match_table["Confidence B"] = match_table["Confidence B"].map(lambda value: f"{value:.1%}")
+                    st.dataframe(match_table, use_container_width=True, hide_index=True)
+
+                st.info(
+                    "Agreement is not accuracy: two models can agree and both be wrong, or disagree even when one is correct. "
+                    "This class-agnostic overlap test only measures geometric similarity between their predicted boxes."
+                )
+
+        # ----------------------------------------------------
+        # METRIC DEFINITIONS
+        # ----------------------------------------------------
+        with st.expander("Mathematical definitions and interpretation"):
+            st.markdown(
+                r"""
+                **Descriptive metrics used in this dashboard**
+
+                - **Mean confidence:** \(\bar c = \frac{1}{N}\sum_{i=1}^{N} c_i\).
+                - **Confidence standard deviation:** \(\sigma_c = \sqrt{\frac{1}{N}\sum_i(c_i-\bar c)^2}\).
+                - **Relative box area:** \(A_i^{rel}=\frac{(x_{2i}-x_{1i})(y_{2i}-y_{1i})}{WH}\times100\%\).
+                - **Aspect ratio:** \(r_i=\frac{x_{2i}-x_{1i}}{y_{2i}-y_{1i}}\).
+                - **Center offset:** distance between a box center and image center, divided by the image diagonal.
+                - **Grid occupancy:** number of occupied cells in a 4×4 image grid divided by 16.
+                - **Class entropy:** \(H=-\sum_k p_k\log_2 p_k\), describing the diversity of predicted class IDs.
+                - **Intersection over Union:** \(IoU(A,B)=\frac{|A\cap B|}{|A\cup B|}\).
+
+                **Important limitation:** these indicators characterize the detections generated on one image. They do not measure correctness.
+                Precision, Recall, F1-score and mAP require ground-truth bounding-box annotations and cannot be calculated from predictions alone.
+                Class entropy is calculated from predicted numeric class IDs; it should not be interpreted as a semantic cross-model comparison unless the class-ID mappings are identical.
+                """
+            )
+
+
+
+
+elif page == "Models":
+    display_model_guide()
