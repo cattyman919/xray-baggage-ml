@@ -1472,14 +1472,14 @@ elif page == "Compare":
                 r"""
                 **Descriptive metrics used in this dashboard**
 
-                - **Mean confidence:** \(\bar c = \frac{1}{N}\sum_{i=1}^{N} c_i\).
-                - **Confidence standard deviation:** \(\sigma_c = \sqrt{\frac{1}{N}\sum_i(c_i-\bar c)^2}\).
-                - **Relative box area:** \(A_i^{rel}=\frac{(x_{2i}-x_{1i})(y_{2i}-y_{1i})}{WH}\times100\%\).
-                - **Aspect ratio:** \(r_i=\frac{x_{2i}-x_{1i}}{y_{2i}-y_{1i}}\).
+                - **Mean confidence:** $\bar c = \frac{1}{N}\sum_{i=1}^{N} c_i$.
+                - **Confidence standard deviation:** $\sigma_c = \sqrt{\frac{1}{N}\sum_{i=1}^{N}(c_i-\bar c)^2}$.
+                - **Relative box area:** $A_i^{rel}=\frac{(x_{2i}-x_{1i})(y_{2i}-y_{1i})}{WH}\times100\%$.
+                - **Aspect ratio:** $r_i=\frac{x_{2i}-x_{1i}}{y_{2i}-y_{1i}}$.
                 - **Center offset:** distance between a box center and image center, divided by the image diagonal.
                 - **Grid occupancy:** number of occupied cells in a 4×4 image grid divided by 16.
-                - **Class entropy:** \(H=-\sum_k p_k\log_2 p_k\), describing the diversity of predicted class IDs.
-                - **Intersection over Union:** \(IoU(A,B)=\frac{|A\cap B|}{|A\cup B|}\).
+                - **Class entropy:** $H=-\sum_k p_k\log_2 p_k$, describing the diversity of predicted class IDs.
+                - **Intersection over Union:** $\operatorname{IoU}(A,B)=\frac{|A\cap B|}{|A\cup B|}$.
 
                 **Important limitation:** these indicators characterize the detections generated on one image. They do not measure correctness.
                 Precision, Recall, F1-score and mAP require ground-truth bounding-box annotations and cannot be calculated from predictions alone.
