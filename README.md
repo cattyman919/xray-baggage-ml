@@ -23,6 +23,8 @@ The 4:14 narrated demo follows a scan from the local gallery to the prediction v
 
 Use Python 3.12. You can [download the project ZIP with the dataset and full model weights](https://github.com/cattyman919/xray-baggage-ml/releases/download/v0.1.0/xray-baggage-ml-v0.1.0.zip), extract it, and open a terminal in its `web/` folder.
 
+If you received the smaller email ZIP, extract it and follow [checkpoint downloads](#checkpoint-downloads) before running inference. The email ZIP includes sample scans, a selection of training plots and predictions, the presentation PDF, and a captioned demo video. Find the full dataset, training gallery, and source history in the [GitHub repository](https://github.com/cattyman919/xray-baggage-ml).
+
 To clone instead, install Git and [Git LFS](https://git-lfs.com/). Enable Git LFS before cloning so Git downloads the model weights to their expected paths.
 
 ```sh
@@ -72,7 +74,16 @@ The HUMS gallery supplies images for live inspection. The saved training and eva
 
 ### Checkpoint downloads
 
-If you cloned before enabling Git LFS or a checkpoint is only a small pointer file, run the following from inside the checkout, then restart Streamlit.
+For the email ZIP, create a `models/` folder next to `web/` and save the two checkpoints there using these filenames.
+
+| Download | Save as |
+| --- | --- |
+| [YOLOv8 Large](https://media.githubusercontent.com/media/cattyman919/xray-baggage-ml/v0.1.0/models/yolov8-large.pt) | `models/yolov8-large.pt` |
+| [Faster R-CNN](https://media.githubusercontent.com/media/cattyman919/xray-baggage-ml/v0.1.0/models/faster-rcnn.pth) | `models/faster-rcnn.pth` |
+
+You can start the app before downloading the weights to browse sample scans and saved training results. After saving both files, open **Models** and select **Recheck checkpoints**. **Inspect** can run with one available model. **Compare** requires both.
+
+If you used Git to clone the repository and a checkpoint is a small pointer file, run the following from inside the checkout.
 
 ```sh
 git lfs install

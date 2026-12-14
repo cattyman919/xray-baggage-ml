@@ -36,4 +36,4 @@ Confidence scores describe model predictions, and the app is intended for resear
 
 If Faster R-CNN is missing, open **Models** and select **Download Faster R-CNN checkpoint**. The app verifies the SHA-256 checksum before storing the release file in `web/models/`.
 
-The repository includes the local HUMS dataset under `dataset/` and tracks the model weights through Git LFS. See the [project README](../README.md) for clone and checkpoint setup.
+The repository includes the local HUMS dataset under `dataset/` and tracks the model weights through Git LFS. If you received the email ZIP, use the [checkpoint download links in the project README](../README.md#checkpoint-downloads) or open **Models** in the app.

@@ -16,7 +16,13 @@ import streamlit as st
 import streamlit.components.v1 as components
 from PIL import Image
 
-from engines.checkpoints import YOLO_CHECKPOINT, resolve_yolo_checkpoint
+from engines.checkpoints import (
+    CHECKPOINT_DOWNLOAD_BASE,
+    FASTER_RCNN_CHECKPOINT,
+    YOLO_CHECKPOINT,
+    checkpoint_state,
+    resolve_yolo_checkpoint,
+)
 from engines.faster_rcnn import (
     MODEL_NAME as FASTER_RCNN_MODEL_NAME,
     MODEL_PATH as FASTER_RCNN_MODEL_PATH,
@@ -59,6 +65,7 @@ MODELS = {
     YOLO_MODEL_NAME: {
         "label": "YOLOv8 Large · X-ray",
         "path": resolve_yolo_checkpoint(),
+        "placement": YOLO_CHECKPOINT,
         "color": "#35D6D0",
         "vocabulary": "Five X-ray classes · IDs 0–4",
         "function": run_yolo_inference,
@@ -70,6 +77,7 @@ MODELS = {
         "color": "#579BFF",
         "vocabulary": "Five X-ray classes · IDs 1–5",
         "path": resolve_faster_rcnn_checkpoint(),
+        "placement": FASTER_RCNN_CHECKPOINT,
         "function": run_faster_rcnn_inference,
         "card_key": "guide_faster",
         "description": "A two-stage model with a ResNet-50 FPN backbone that proposes regions before classifying objects.",
@@ -303,7 +311,7 @@ def download_checkpoint(asset, progress_bar=None):
     target_path.parent.mkdir(parents=True, exist_ok=True)
 
     # Do not download a checkpoint that is already present locally.
-    if target_path.exists() and target_path.stat().st_size > 0:
+    if checkpoint_state(target_path) == "ready":
         return False
 
     with tempfile.NamedTemporaryFile(
@@ -806,6 +814,7 @@ def display_inspection():
             display_scan_feedback(workspace, "inspect")
 
         if not AVAILABLE_MODELS:
+            st.warning("Download a model checkpoint to run an inspection. Scan previews are available now.")
             st.button("Set up models", on_click=go_to, args=("Models",))
         elif workspace.image is None:
             st.caption("Select a thumbnail to enable inspection.")
@@ -851,8 +860,14 @@ def display_model_guide():
         '<p class="intro">YOLOv8 Large and Faster R-CNN were trained on baggage X-rays and run on the CPU.</p>',
         unsafe_allow_html=True,
     )
+    unavailable_messages = {
+        "missing": "Checkpoint missing.",
+        "empty": "The checkpoint file is empty.",
+        "pointer": "This file is a Git LFS pointer. Download the full checkpoint or run `git lfs pull` from your clone.",
+        "unreadable": "The checkpoint cannot be read. Check its permissions or replace it with a fresh download.",
+    }
     cards = st.columns(2, gap="large")
-    for card, (name, config) in zip(cards, MODELS.items()):
+    for card, config in zip(cards, MODELS.values()):
         with card:
             with st.container(border=True, key=config["card_key"]):
                 st.subheader(config["label"])
@@ -860,9 +875,14 @@ def display_model_guide():
                 st.caption(config["vocabulary"])
                 path = config["path"]
                 if path is None:
-                    st.warning("Checkpoint missing")
-                    if name == YOLO_MODEL_NAME:
-                        st.caption(f"Place the trained YOLOv8 checkpoint at {YOLO_CHECKPOINT.as_posix()}.")
+                    placement = config["placement"]
+                    state = checkpoint_state(PROJECT_DIR.parent / placement)
+                    st.warning(unavailable_messages.get(state, "Checkpoint unavailable."))
+                    st.caption(f"Save the full checkpoint as `{placement.as_posix()}` from the project root.")
+                    st.link_button(
+                        f"Download {placement.name} from GitHub",
+                        f"{CHECKPOINT_DOWNLOAD_BASE}/{placement.as_posix()}",
+                    )
                 else:
                     st.success("Checkpoint available")
                     st.caption(f"Checkpoint file · {path.name}")
@@ -874,6 +894,8 @@ def display_model_guide():
             st.error("Faster R-CNN download failed. Check the connection and retry.")
             with st.expander("Faster R-CNN download details"):
                 st.text(error)
+    if len(AVAILABLE_MODELS) < len(MODELS):
+        st.button("Recheck checkpoints", help="Check availability after saving the downloaded files.")
     st.button("Open inspection", on_click=go_to, args=("Inspect",))
 
 

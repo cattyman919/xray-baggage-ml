@@ -27,7 +27,7 @@ def run_yolo_inference(
         raise ValueError(f"Unknown YOLO model: {model_name}")
     checkpoint_path = resolve_yolo_checkpoint()
     if checkpoint_path is None:
-        raise FileNotFoundError(f"YOLOv8 Large checkpoint missing at {YOLO_CHECKPOINT}")
+        raise FileNotFoundError(f"YOLOv8 Large checkpoint unavailable. Open Models to set up {YOLO_CHECKPOINT}.")
     model, prediction_lock = load_yolo_model(checkpoint_path)
 
     with prediction_lock:

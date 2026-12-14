@@ -7,7 +7,15 @@ import pandas as pd
 from PIL import Image
 from streamlit.testing.v1 import AppTest
 
-from engines.checkpoints import PROJECT_YOLO, YOLO_CHECKPOINT, resolve_yolo_checkpoint
+from engines.checkpoints import (
+    FASTER_RCNN_CHECKPOINT,
+    LFS_POINTER_HEADER,
+    PROJECT_YOLO,
+    YOLO_CHECKPOINT,
+    checkpoint_state,
+    resolve_yolo_checkpoint,
+)
+from engines.faster_rcnn import resolve_checkpoint as resolve_faster_rcnn_checkpoint
 
 
 class ModelOptionsTests(unittest.TestCase):
@@ -23,8 +31,46 @@ class ModelOptionsTests(unittest.TestCase):
             path.parent.mkdir()
             path.touch()
             self.assertIsNone(resolve_yolo_checkpoint(root))
+            path.write_bytes(LFS_POINTER_HEADER + b"\noid sha256:1234\nsize 87647539\n")
+            self.assertEqual(checkpoint_state(path), "pointer")
+            self.assertIsNone(resolve_yolo_checkpoint(root))
             path.write_bytes(b"project checkpoint")
             self.assertEqual(resolve_yolo_checkpoint(root), path.resolve())
+
+    def test_faster_rcnn_skips_legacy_lfs_pointer(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            legacy = root / "web" / "models" / "fasterrcnn_xray_baggage.pth"
+            legacy.parent.mkdir(parents=True)
+            legacy.write_bytes(LFS_POINTER_HEADER + b"\nsize 165814164\n")
+            expected = root / FASTER_RCNN_CHECKPOINT
+            expected.parent.mkdir()
+            with (
+                patch("engines.faster_rcnn.MODEL_PATH", legacy),
+                patch("engines.faster_rcnn.PROJECT_DIR", root / "web"),
+            ):
+                self.assertIsNone(resolve_faster_rcnn_checkpoint())
+                expected.write_bytes(b"project checkpoint")
+                self.assertEqual(resolve_faster_rcnn_checkpoint(), expected)
+
+    def test_missing_models_show_recovery_links_and_disable_comparison(self):
+        app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "main.py"))
+        with (
+            patch("engines.checkpoints.resolve_yolo_checkpoint", return_value=None),
+            patch("engines.faster_rcnn.resolve_checkpoint", return_value=None),
+            patch("engines.checkpoints.checkpoint_state", return_value="missing"),
+        ):
+            app.session_state["workspace_page"] = "Compare"
+            app.run()
+            self.assertFalse(app.exception)
+            self.assertTrue(next(button for button in app.button if button.label == "Run comparison").disabled)
+            next(button for button in app.button if button.label == "Set up models").click().run()
+            self.assertFalse(app.exception)
+            self.assertEqual([warning.value for warning in app.warning], ["Checkpoint missing."] * 2)
+            links = [item.proto.url for item in app.get("link_button")]
+            self.assertEqual(len(links), 2)
+            self.assertTrue(links[0].endswith("/models/yolov8-large.pt"))
+            self.assertTrue(links[1].endswith("/models/faster-rcnn.pth"))
 
     def test_partial_failure_keeps_successful_results_with_only_two_models(self):
         app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "main.py"))

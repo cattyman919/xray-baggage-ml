@@ -10,6 +10,8 @@ from PIL import Image, ImageDraw, ImageFont
 from torchvision.models.detection import fasterrcnn_resnet50_fpn
 from torchvision.transforms.functional import to_tensor
 
+from .checkpoints import FASTER_RCNN_CHECKPOINT, checkpoint_state
+
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 MODEL_PATH = PROJECT_DIR / "models" / "fasterrcnn_xray_baggage.pth"
@@ -20,9 +22,9 @@ NUM_CLASSES = 6  # 5 object classes + background
 DEVICE = torch.device("cpu")
 
 
-def resolve_checkpoint():
-    for path in (MODEL_PATH, PROJECT_DIR.parent / "models" / "faster-rcnn.pth"):
-        if path.is_file() and path.stat().st_size > 0:
+def resolve_checkpoint() -> Path | None:
+    for path in (MODEL_PATH, PROJECT_DIR.parent / FASTER_RCNN_CHECKPOINT):
+        if checkpoint_state(path) == "ready":
             return path
     return None
 
@@ -60,7 +62,7 @@ def run_faster_rcnn_inference(
 
     checkpoint_path = resolve_checkpoint()
     if checkpoint_path is None:
-        raise FileNotFoundError(f"Faster R-CNN checkpoint missing: {MODEL_PATH}")
+        raise FileNotFoundError(f"Faster R-CNN checkpoint unavailable. Open Models to set up {FASTER_RCNN_CHECKPOINT}.")
     model = load_faster_rcnn_model(checkpoint_path)
 
     image_rgb = image.convert("RGB")
