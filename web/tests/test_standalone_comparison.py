@@ -100,3 +100,25 @@ class StandaloneComparisonTests(unittest.TestCase):
                 self.assertEqual(rows[0], dict(zip(reader.fieldnames, [
                     "YOLOv8 Large · X-ray", "0", "0.85", "1", "2", "11", "12",
                 ])))
+
+    def test_adjusting_iou_updates_matches_without_rerunning_inference(self):
+        # Half-width offset gives these equal-size boxes an IoU of one third.
+        yolo_result = detection_result([("0", 0.85, 0, 0, 10, 10)])
+        faster_result = detection_result([("Class 2", 0.65, 5, 0, 15, 10)])
+        with comparison_app(yolo_result, faster_result) as (app, yolo, faster):
+            next(button for button in app.button if button.label == "Select compare-scan.jpg").click().run()
+            next(button for button in app.button if button.label == "Run comparison").click().run()
+            slider = app.slider(key="compare_iou_threshold")
+            self.assertEqual(slider.value, 0.50)
+            self.assertEqual(next(metric.value for metric in app.metric if metric.label == "Matched box pairs"), "0")
+
+            slider.set_value(0.30).run()
+            self.assertFalse(app.exception)
+            self.assertEqual(next(metric.value for metric in app.metric if metric.label == "Matched box pairs"), "1")
+            self.assertIn("#### Matched detection pairs", [item.value for item in app.markdown])
+
+            app.slider(key="compare_iou_threshold").set_value(0.40).run()
+            self.assertEqual(next(metric.value for metric in app.metric if metric.label == "Matched box pairs"), "0")
+            self.assertIn("No detection pairs reached IoU ≥ 0.40.", [item.value for item in app.info])
+            yolo.assert_called_once()
+            faster.assert_called_once()

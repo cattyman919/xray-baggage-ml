@@ -1364,21 +1364,30 @@ elif page == "Compare":
             if len(comparison_pair) != 2:
                 st.info("Run at least two models on the same scan to calculate box-level agreement.")
             else:
+                iou_threshold = st.slider(
+                    "IoU threshold",
+                    min_value=0.05,
+                    max_value=0.95,
+                    value=0.50,
+                    step=0.05,
+                    format="%.2f",
+                    key="compare_iou_threshold",
+                    help="Minimum box overlap for a match using the current predictions.",
+                )
                 model_names = [model_label(name) for name in comparison_pair]
                 frame_a = prepared[model_names[0]]
                 frame_b = prepared[model_names[1]]
-                matches, unmatched = match_model_boxes(frame_a, frame_b, iou_threshold=0.50)
+                matches, unmatched = match_model_boxes(frame_a, frame_b, iou_threshold=iou_threshold)
 
                 matched_count = len(matches)
                 max_count = max(len(frame_a), len(frame_b))
                 agreement_rate = matched_count / max_count * 100.0 if max_count else 0.0
                 mean_matched_iou = float(np.mean([item["IoU"] for item in matches])) if matches else 0.0
 
-                a1, a2, a3, a4 = st.columns(4)
+                a1, a2, a3 = st.columns(3)
                 a1.metric("Matched box pairs", matched_count)
                 a2.metric("Agreement coverage", f"{agreement_rate:.1f}%")
                 a3.metric("Mean IoU of matches", f"{mean_matched_iou:.3f}")
-                a4.metric("IoU threshold", "0.50")
 
                 st.write(
                     "Boxes are matched one-to-one using descending Intersection over Union (IoU). "
@@ -1423,7 +1432,7 @@ elif page == "Compare":
                         style_analytics_figure(fig)
                         st.plotly_chart(fig, use_container_width=True)
                     else:
-                        st.info("No detection pairs reached IoU ≥ 0.50.")
+                        st.info(f"No detection pairs reached IoU ≥ {iou_threshold:.2f}.")
 
                 if matches:
                     st.markdown("#### Matched detection pairs")
