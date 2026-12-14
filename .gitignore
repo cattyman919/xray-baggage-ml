@@ -1,9 +1,9 @@
 # Local datasets and model weights
 /assets/
-/dataset/
-/models/
+# /dataset/
+# /models/
 /web/models/
-/training/**/weights/
+# /training/**/weights/
 
 # Python and local editor artifacts
 .venv/
