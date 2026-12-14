@@ -7,9 +7,23 @@ A local Streamlit app for inspecting baggage X-ray images with two object detect
 
 The app is a research and demonstration tool. Confidence is a model score, and box overlap measures geometric agreement. Accuracy requires comparison with labeled examples.
 
+## See the app in action
+
+The 4:14 narrated demo follows a scan from the local gallery to the prediction viewer, explains how each detector finds candidate objects, and shows how changing the confidence cutoff affects the results.
+
+[![Annotated baggage X-ray in the scan viewer. Open the MP4 demo.](docs/screenshots/annotated-scan.jpg)](https://github.com/cattyman919/xray-baggage-ml/releases/download/v0.1.0/baggage-xray-demo.mp4)
+
+[Open the captioned demo video (MP4)](https://github.com/cattyman919/xray-baggage-ml/releases/download/v0.1.0/baggage-xray-demo.mp4)
+
+| Local scan gallery | Side-by-side predictions | Saved evaluation plots |
+| --- | --- | --- |
+| ![Searchable local gallery with baggage X-ray thumbnails](docs/screenshots/inspect-gallery.jpg) | ![YOLOv8 Large and Faster R-CNN predictions on one scan](docs/screenshots/compare-models.jpg) | ![Saved F1 confidence curve in the Training gallery](docs/screenshots/training-curve.jpg) |
+
 ## Run locally
 
-Install Git, [Git LFS](https://git-lfs.com/), and Python 3.12. Enable Git LFS before cloning so Git downloads the model weights to their expected paths.
+Use Python 3.12. You can [download the project ZIP with the dataset and full model weights](https://github.com/cattyman919/xray-baggage-ml/releases/download/v0.1.0/xray-baggage-ml-v0.1.0.zip), extract it, and open a terminal in its `web/` folder.
+
+To clone instead, install Git and [Git LFS](https://git-lfs.com/). Enable Git LFS before cloning so Git downloads the model weights to their expected paths.
 
 ```sh
 git lfs install
