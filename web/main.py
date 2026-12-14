@@ -49,6 +49,7 @@ st.set_page_config(
 PROJECT_DIR = Path(__file__).resolve().parent
 DATASET_ROOT = PROJECT_DIR.parent / "dataset"
 SCANS_PER_PAGE = 12
+DETECTION_EXPORT_COLUMNS = ["Model", "Class", "Confidence", "X1", "Y1", "X2", "Y2"]
 st.markdown(
     f"<style>{(PROJECT_DIR / 'workspace.css').read_text()}</style>",
     unsafe_allow_html=True,
@@ -654,6 +655,17 @@ def compare_inspection(workspace: ScanWorkspace, run: DetectionRun) -> None:
     go_to("Compare")
 
 
+def download_detections(detections: pd.DataFrame, filename: str) -> None:
+    st.download_button(
+        "Download detections (CSV)",
+        detections[DETECTION_EXPORT_COLUMNS].to_csv(index=False).encode("utf-8"),
+        file_name=filename,
+        mime="text/csv",
+        on_click="ignore",
+        help="The CSV stores confidence as a score from 0 to 1, and box coordinates in pixels.",
+    )
+
+
 def display_results(workspace: ScanWorkspace, last_run: DetectionRun) -> None:
     results = last_run.results
     with st.container(border=True, key="inspection_results"):
@@ -696,8 +708,7 @@ def display_results(workspace: ScanWorkspace, last_run: DetectionRun) -> None:
             return
 
         detections = pd.concat(tables, ignore_index=True)
-        columns = ["Model", "Class", "Confidence", "X1", "Y1", "X2", "Y2"]
-        detections = detections[columns].sort_values("Confidence", ascending=False)
+        detections = detections[DETECTION_EXPORT_COLUMNS].sort_values("Confidence", ascending=False)
         st.dataframe(
             detections.assign(Confidence=detections["Confidence"] * 100),
             column_config={
@@ -706,14 +717,7 @@ def display_results(workspace: ScanWorkspace, last_run: DetectionRun) -> None:
             use_container_width=True,
             hide_index=True,
         )
-        st.download_button(
-            "Download detections (CSV)",
-            detections.to_csv(index=False).encode("utf-8"),
-            file_name="xray-detections.csv",
-            mime="text/csv",
-            on_click="ignore",
-            help="The CSV stores confidence as a score from 0 to 1, and box coordinates in pixels.",
-        )
+        download_detections(detections, "xray-detections.csv")
 
 
 def save_detection_setting(workspace: ScanWorkspace, attribute: str, key: str) -> None:
@@ -986,6 +990,10 @@ elif page == "Compare":
             hide_index=True,
         )
         st.caption("These summaries are for one scan. Confidence is the model's prediction score.")
+        if combined_df.empty:
+            st.info("No detections to export for this comparison.")
+        else:
+            download_detections(combined_df, "xray-comparison-detections.csv")
         with st.expander("All comparison metrics"):
             st.dataframe(summary_df.round(4), use_container_width=True, hide_index=True)
 

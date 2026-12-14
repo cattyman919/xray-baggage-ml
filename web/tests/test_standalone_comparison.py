@@ -1,37 +1,50 @@
 import unittest
-from io import BytesIO
+from contextlib import contextmanager
+from csv import DictReader
+from io import BytesIO, StringIO
 from pathlib import Path
 from unittest.mock import patch
 
 import pandas as pd
+import streamlit as st
 from PIL import Image
 from streamlit.testing.v1 import AppTest
 
 
+def detection_result(rows=()):
+    return {
+        "image": Image.new("RGB", (20, 16)),
+        "count": len(rows),
+        "inference_time": 0.05,
+        "detections": pd.DataFrame(rows, columns=["Class", "Confidence", "X1", "Y1", "X2", "Y2"]),
+    }
+
+
+@contextmanager
+def comparison_app(yolo_result, faster_result):
+    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "main.py"))
+    scan = Image.new("RGB", (20, 16))
+    thumbnail = BytesIO()
+    scan.save(thumbnail, "JPEG")
+    with (
+        patch("scan_images.list_dataset_scans", return_value={"ThreatsRGB": ("compare-scan.jpg",)}),
+        patch("scan_images.dataset_thumbnail", return_value=thumbnail.getvalue()),
+        patch("scan_images.open_dataset_scan", return_value=scan),
+        patch("engines.checkpoints.resolve_yolo_checkpoint", return_value=Path("checkpoint.pt")),
+        patch("engines.faster_rcnn.resolve_checkpoint", return_value=Path("checkpoint.pth")),
+        patch("engines.yolo_models.run_yolo_inference", return_value=yolo_result) as yolo,
+        patch("engines.faster_rcnn.run_faster_rcnn_inference", return_value=faster_result) as faster,
+    ):
+        if isinstance(faster_result, Exception):
+            faster.side_effect = faster_result
+        app.session_state["workspace_page"] = "Compare"
+        app.run()
+        yield app, yolo, faster
+
+
 class StandaloneComparisonTests(unittest.TestCase):
     def test_compare_runs_without_inspection_and_keeps_its_own_scan(self):
-        app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "main.py"))
-        scan = Image.new("RGB", (20, 16))
-        thumbnail = BytesIO()
-        scan.save(thumbnail, "JPEG")
-        result = {
-            "image": scan,
-            "count": 0,
-            "inference_time": 0.05,
-            "detections": pd.DataFrame(columns=["Class", "Confidence", "X1", "Y1", "X2", "Y2"]),
-        }
-
-        with (
-            patch("scan_images.list_dataset_scans", return_value={"ThreatsRGB": ("compare-scan.jpg",)}),
-            patch("scan_images.dataset_thumbnail", return_value=thumbnail.getvalue()),
-            patch("scan_images.open_dataset_scan", return_value=scan),
-            patch("engines.checkpoints.resolve_yolo_checkpoint", return_value=Path("checkpoint.pt")),
-            patch("engines.faster_rcnn.resolve_checkpoint", return_value=Path("checkpoint.pth")),
-            patch("engines.yolo_models.run_yolo_inference", return_value=result),
-            patch("engines.faster_rcnn.run_faster_rcnn_inference", return_value=result),
-        ):
-            app.session_state["workspace_page"] = "Compare"
-            app.run()
+        with comparison_app(detection_result(), detection_result()) as (app, _, _):
             self.assertFalse(app.exception)
             self.assertEqual(len(app.multiselect), 0)
             self.assertTrue(next(button for button in app.button if button.label == "Run comparison").disabled)
@@ -55,3 +68,35 @@ class StandaloneComparisonTests(unittest.TestCase):
             next(button for button in app.button if button.label == "Compare model results").click().run()
             self.assertFalse(app.exception)
             self.assertIs(app.session_state["compare_scan"].run, inspect_run)
+
+    def test_comparison_csv_contains_only_successful_detections(self):
+        empty = detection_result()
+        yolo = detection_result([("0", 0.85, 1, 2, 11, 12)])
+        faster = detection_result([("Class 2", 0.65, 2, 3, 12, 13)])
+        scenarios = (
+            ("both successful", yolo, faster, ["YOLOv8 Large · X-ray", "Faster R-CNN · X-ray"]),
+            ("partial failure", yolo, ValueError("test model failure"), ["YOLOv8 Large · X-ray"]),
+            ("empty", empty, empty, []),
+        )
+        for name, yolo_result, faster_result, expected_models in scenarios:
+            with (
+                self.subTest(name=name),
+                comparison_app(yolo_result, faster_result) as (app, _, _),
+                patch("streamlit.download_button", wraps=st.download_button) as download,
+            ):
+                next(button for button in app.button if button.label == "Select compare-scan.jpg").click().run()
+                next(button for button in app.button if button.label == "Run comparison").click().run()
+                self.assertFalse(app.exception)
+                if not expected_models:
+                    download.assert_not_called()
+                    self.assertIn("No detections to export for this comparison.", [item.value for item in app.info])
+                    continue
+                download.assert_called_once()
+                self.assertEqual(download.call_args.kwargs["file_name"], "xray-comparison-detections.csv")
+                reader = DictReader(StringIO(download.call_args.args[1].decode("utf-8")))
+                self.assertEqual(reader.fieldnames, ["Model", "Class", "Confidence", "X1", "Y1", "X2", "Y2"])
+                rows = list(reader)
+                self.assertEqual([row["Model"] for row in rows], expected_models)
+                self.assertEqual(rows[0], dict(zip(reader.fieldnames, [
+                    "YOLOv8 Large · X-ray", "0", "0.85", "1", "2", "11", "12",
+                ])))
