@@ -1,4 +1,5 @@
 # Local datasets and model weights
+/assets/
 /dataset/
 /models/
 /web/models/
